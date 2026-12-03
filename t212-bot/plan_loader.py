@@ -1,11 +1,12 @@
 """Load and validate today's plan file written by trader_morning.py.
 
-<plan_dir>/YYYY-MM-DD.json, schema_version 1 (see docs/plans/...-v2.md section 4).
+<plan_dir>/YYYY-MM-DD.json. schema_version 1 is exits only (v2 plan, section 4); schema_version 2
+adds the fields the bot needs to buy (v3 plan, section 4). A schema 1 plan never buys.
 """
 import json
 import os
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSIONS = (1, 2)
 
 
 class PlanError(Exception):
@@ -40,11 +41,31 @@ def validate_entry(e):
     return probs
 
 
+def buy_problem(e, schema):
+    """Why the bot must not buy this entry, or None if the buy fields check out."""
+    if schema < 2:
+        return "plan schema 1 (exits only)"
+    if e.get("buy") is not True:
+        return "not marked to buy by the morning job"
+    level, ms = e.get("level"), e.get("minutes_since")
+    if not _pos_num(level):
+        return "missing breakout level"
+    if not (e["stop"] < level <= e["entry"] < e["target"]):
+        return "need stop < level <= entry < target"
+    if not isinstance(ms, (int, float)) or isinstance(ms, bool) or ms < 0:
+        return "missing minutes_since"
+    if not float(e["qty"]).is_integer():
+        return "quantity is not a whole number"
+    return None
+
+
 class Plan(object):
     def __init__(self, data, path):
         self.data, self.path = data, path
         self.date = data.get("date")
         self.profile = data.get("profile")
+        self.schema = data.get("schema_version")
+        self.generated_at = data.get("generated_at")
         self.managed = []    # valid entries with risk_status PASS
         self.rejected = []   # (symbol, reason)
         for e in data.get("positions") or []:
@@ -55,7 +76,9 @@ class Plan(object):
             elif (e.get("risk_status") or "").upper() != "PASS":
                 self.rejected.append((sym, "risk_status is %r, not PASS" % e.get("risk_status")))
             else:
-                self.managed.append(dict(e, symbol=sym.upper().strip()))
+                e = dict(e, symbol=sym.upper().strip())
+                e["buy_problem"] = buy_problem(e, self.schema)
+                self.managed.append(e)
         # the same symbol twice is ambiguous: keep neither
         seen = {}
         for e in self.managed:
@@ -83,9 +106,9 @@ def load_plan(plan_dir, day, profile=None):
         raise PlanError("cannot read %s: %s" % (path, e))
     if not isinstance(data, dict):
         raise PlanError("%s is not a JSON object" % path)
-    if data.get("schema_version") != SCHEMA_VERSION:
-        raise PlanError("%s has schema_version %r, expected %d" % (path, data.get("schema_version"),
-                                                                    SCHEMA_VERSION))
+    if data.get("schema_version") not in SCHEMA_VERSIONS:
+        raise PlanError("%s has schema_version %r, expected one of %s" % (path, data.get("schema_version"),
+                                                                           SCHEMA_VERSIONS))
     if data.get("date") != str(day):
         raise PlanError("%s is dated %r, not today (%s)" % (path, data.get("date"), day))
     if profile and data.get("profile") not in (None, profile):

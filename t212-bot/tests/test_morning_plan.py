@@ -20,8 +20,11 @@ def load_morning():
     return mod
 
 
-def pick(sym, qty, entry, stop, target, status):
-    return dict(r=dict(symbol=sym), qty=qty, entry=entry, stop=stop, target=target, flat_by="15:55",
+def pick(sym, qty, entry, stop, target, status, level=None, minutes=12, above=0.4):
+    r = dict(symbol=sym, minutes_since=minutes, trigger=dict(time="10:04", price=entry),
+             opening_range=dict(high=level if level is not None else round(entry - 0.02, 2), low=stop),
+             last=dict(vs_level_pct=above))
+    return dict(r=r, qty=qty, entry=entry, stop=stop, target=target, flat_by="15:55",
                 risk=dict(status=status, reason=None))
 
 
@@ -39,14 +42,33 @@ class MorningPlanFile(unittest.TestCase):
                          ["default/2026-11-25.json", "alt/2026-11-25.json"])
         with open(str(paths[0])) as fh:
             doc = json.load(fh)
-        self.assertEqual(doc["schema_version"], 1)
+        self.assertEqual(doc["schema_version"], 2)
         self.assertEqual(doc["generated_at"], "2026-11-25T10:16:04-05:00")
         self.assertEqual(doc["positions"][0], dict(symbol="AAL", qty=22, entry=13.28, stop=13.14,
-                                                   target=13.56, flat_by="15:55", risk_status="PASS"))
+                                                   target=13.56, flat_by="15:55", risk_status="PASS",
+                                                   level=13.26, triggered_at="10:04", minutes_since=12,
+                                                   vs_level_pct=0.4, buy=True))
+        self.assertFalse(doc["positions"][1]["buy"])   # BLOCK never buys
         plan = plan_loader.load_plan(os.path.join(self.dir, "default"), "2026-11-25", "default")
         self.assertEqual([e["symbol"] for e in plan.managed], ["AAL"])
+        self.assertIsNone(plan.managed[0]["buy_problem"])
         self.assertEqual(plan_loader.load_plan(os.path.join(self.dir, "alt"), "2026-11-25", "alt").profile, "alt")
         self.assertEqual([f for f in os.listdir(os.path.join(self.dir, "default")) if f.startswith(".tmp")], [])
+
+    def test_buy_only_for_complete_fresh_passing_picks(self):
+        m = self.m
+        self.assertTrue(m.plan_entry(pick("A", 5, 10.0, 9.5, 11.0, "PASS"))["buy"])
+        self.assertFalse(m.plan_entry(pick("A", 5, 10.0, 9.5, 11.0, "PASS", minutes=31))["buy"])
+        self.assertFalse(m.plan_entry(pick("A", 5, 10.0, 9.5, 11.0, "PASS", above=-0.1))["buy"])
+        self.assertFalse(m.plan_entry(pick("A", None, 10.0, 9.5, 11.0, "PASS"))["buy"])
+        self.assertFalse(m.plan_entry(pick("A", 5, 10.0, 9.5, 11.0, "BLOCK"))["buy"])
+
+    def test_loader_flags_bad_buy_fields_but_still_manages_exits(self):
+        now = datetime(2026, 11, 25, 10, 16, tzinfo=NY)
+        bad = pick("AAA", 5, 10.0, 9.5, 11.0, "PASS", level=9.4)    # level under the stop
+        self.m.write_plan_files([bad], ["default"], now, base=self.dir)
+        plan = plan_loader.load_plan(os.path.join(self.dir, "default"), "2026-11-25")
+        self.assertEqual(plan.managed[0]["buy_problem"], "need stop < level <= entry < target")
 
     def test_empty_day_still_writes_a_plan(self):
         now = datetime(2026, 11, 25, 10, 16, tzinfo=NY)

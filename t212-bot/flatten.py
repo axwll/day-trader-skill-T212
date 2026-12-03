@@ -24,16 +24,19 @@ VERIFY_SECONDS = 30
 def run(bot, reason="scheduled pre-close flatten"):
     if bot.state.flag("flatten_done"):
         return True
-    # ERROR / MANUAL tickers are yours (e.g. a position that predates today): never sell those here
-    tickers = sorted(t for t in bot.managed
-                     if bot.state.ticker(t)["state"] not in (st.SKIPPED, st.ERROR, st.MANUAL))
+    # live entries: cancel the bot's pending buys first, so nothing can fill after the close-out
+    buy_cancel_failed = bot.entries.close_out()
+    # ERROR / MANUAL tickers are yours (e.g. a position that predates today): never sell those here.
+    # In live entry mode only what the bot bought is the bot's (bot.is_mine).
+    tickers = sorted(t for t in bot.managed if bot.is_mine(t)
+                     and bot.state.ticker(t)["state"] not in (st.SKIPPED, st.ERROR, st.MANUAL))
     bot.event("FLATTEN (%s): %s" % (reason, ", ".join(tickers) or "nothing to do"))
     for t in tickers:
         if bot.state.ticker(t)["state"] not in st.DONE:
             bot.mark(t, st.FLATTENING, exit_reason=reason, pending_final=st.CLOSED)
 
     # 2. cancel active orders for planned tickers only
-    cancel_failed = []
+    cancel_failed = list(buy_cancel_failed)
     for o in bot.client.get_orders():
         t = order_ticker(o)
         if t in tickers and is_active(o):
@@ -149,6 +152,9 @@ def summary_text(bot):
                 line += " | est. fees %.2f" % fee
         if r.get("reason"):
             line += " | %s" % r["reason"]
+        entry = bot.entries.describe(r)
+        if entry:
+            line += " | entry: %s" % entry
         L.append(line)
     est = bot.state.flag("est_pnl")
     if est is not None:
@@ -160,7 +166,7 @@ def summary_text(bot):
     if bot.plan is not None and bot.plan.rejected:
         L += ["", "Not managed from the plan:"] + ["  %s: %s" % x for x in bot.plan.rejected]
     unmanaged = sorted(k.split(":", 1)[1] for k in bot.state.data["flags"] if k.startswith("unmanaged:"))
-    if unmanaged:
+    if unmanaged and not bot.entries.live:
         L += ["", "Unmanaged positions seen (ignored): " + ", ".join(unmanaged)]
     ev = bot.state.data.get("events") or []
     if ev:
@@ -182,6 +188,8 @@ EXIT_WORDS = {
 
 def exit_words(rec, dry):
     st_ = rec.get("state")
+    if st_ == st.PLANNED and rec.get("entry_state") and not rec.get("bought"):
+        return "No position"
     if st_ == st.STOPPED_OUT and not rec.get("exit_reason"):
         return "Stop filled, or you sold it"
     if st_ == st.MANUAL:
@@ -227,6 +235,8 @@ def summary_html(bot):
         label, fg, bg = E.STATE_BADGE.get(r.get("state"), (r.get("state"), "grey", "greybg"))
         if bot.dry and r.get("state") == st.CLOSED:
             label, fg, bg = "Would sell", "amber", "amberbg"
+        if r.get("state") == st.PLANNED and r.get("entry_state") == "WOULD_BUY":
+            label, fg, bg = "Would buy", "amber", "amberbg"
         e = bot.managed.get(t) or {}
         upl = r.get("last_upl")
         upl_html = ""
@@ -236,7 +246,11 @@ def summary_html(bot):
             sub_ = ("%s fees" % E.money(-fee, ccy, signed=True)) if fee is not None else "last unrealised"
             upl_html = (f'<div style="font-size:18px;font-weight:800;color:{col};">{E.esc(E.money(upl, ccy, signed=True))}</div>'
                         f'<div style="font-size:11px;color:{E.C["muted"]};">{E.esc(sub_)}</div>')
-        lines = [E.row("EXIT", E.C["ink"], exit_words(r, bot.dry))]
+        lines = []
+        entry_words = bot.entries.describe(r)
+        if entry_words:
+            lines.append(E.row("ENTRY", E.C["green"] if r.get("bought") else E.C["muted"], entry_words))
+        lines.append(E.row("EXIT", E.C["ink"], exit_words(r, bot.dry)))
         if e:
             lines.append(E.row("PLAN", E.C["muted"], "Stop %s  ·  Target %s" % (E.money(e["stop"]), E.money(e["target"])),
                                "Entry %s, %s shares planned" % (E.money(e["entry"]), e.get("qty"))))
@@ -255,6 +269,8 @@ def summary_html(bot):
                        f'<div style="margin-top:6px;font-size:14px;color:{E.C["ink"]};">Nothing was planned or managed today.</div>')
     skipped = list(bot.plan.rejected) if bot.plan is not None else []
     unmanaged = sorted(k.split(":", 1)[1] for k in bot.state.data["flags"] if k.startswith("unmanaged:"))
+    if bot.entries.live:
+        unmanaged = []   # your own trades: not the bot's business, not even a note
     if skipped or unmanaged:
         items = "".join(f'<div style="margin-top:4px;">&bull; <b>{E.esc(sym)}</b>: {E.esc(friendly(why))}</div>'
                         for sym, why in skipped)
@@ -273,9 +289,15 @@ def summary_html(bot):
         rows += E.card(f'<div style="font-size:12px;font-weight:700;letter-spacing:.6px;color:{E.C["muted"]};">'
                        f'WHAT THE BOT DID (UK TIME)</div><table role="presentation" width="100%" cellpadding="0" '
                        f'cellspacing="0" style="margin-top:8px;">{trs}</table>')
-    title = "Today's exits" if not bot.dry else "Today's exits (dry run)"
+    title = "Today's trades" if bot.entries.mode != "off" else "Today's exits"
+    if bot.dry:
+        title += " (dry run)"
     sub = "%s, Trading 212 %s account" % (bot.day.strftime("%a %d %b %Y"), bot.client.env)
     mode = "Dry run: nothing was sent." if bot.dry else "Orders were sent to Trading 212."
+    if bot.entries.live:
+        mode += " Automatic buys are on: the bot manages only what it bought."
+    elif bot.entries.mode == "log":
+        mode += " Automatic buys are in log mode: nothing was bought by the bot."
     foot = ("%s P&amp;L is Trading 212's unrealised figure at the last check, in your account currency. "
             "Fees are estimated at %g%% of the money converted on each buy and each sell. "
             "Real fills can differ. Full logs on the Pi in ~/t212-bot-state/." % (mode, pct))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 0: API discovery against the DEMO account. Read-only unless --probe-stop is given.
+"""Phase 0: API discovery against the DEMO account. Read-only unless --probe-stop or --probe-limit is given.
 
 Prints (and saves to <state_dir>/discovery-<timestamp>.json) the raw responses needed to
 answer the [VERIFY] items in docs/api-notes.md:
@@ -11,6 +11,10 @@ answer the [VERIFY] items in docs/api-notes.md:
   python3 discover.py --probe-stop AAL_US_EQ   # DEMO ONLY: needs an open position in that ticker.
       Places a stop sell for the smallest quantity far below the price (50% of current),
       prints the order, tries a second sell to see if shares are reserved, then cancels both.
+  python3 discover.py --probe-limit AAL_US_EQ --price 13.20   # DEMO ONLY, market hours.
+      --price is the current price in USD from the app. Places a 1-share limit BUY at half of it
+      (far too low to fill), shows the order, waits for you to check it in the app, then cancels it.
+      Answers: is limitPrice read in USD (the app shows $6.60) or in GBP (the app shows 6.60 GBP)?
 """
 import argparse
 import json
@@ -24,7 +28,8 @@ sys.path.insert(0, HERE)
 import bot as botmod  # noqa: E402
 import exchange_clock as clock  # noqa: E402
 import instruments as instruments_mod  # noqa: E402
-from t212_client import T212Client, T212Error, position_ticker  # noqa: E402
+from entry_orders import BuyClient  # noqa: E402
+from t212_client import T212Client, T212Error, is_active, position_ticker  # noqa: E402
 
 
 def show(title, data, limit=4000):
@@ -38,15 +43,19 @@ def main():
     ap.add_argument("--profile", default="default")
     ap.add_argument("--symbols", nargs="*", default=["AAL", "AAPL", "SPY", "BRK-B"])
     ap.add_argument("--probe-stop", metavar="TICKER")
+    ap.add_argument("--probe-limit", metavar="TICKER")
+    ap.add_argument("--price", type=float, help="current USD price, for --probe-limit")
     a = ap.parse_args()
+    if a.probe_limit and not (a.price and a.price > 0):
+        raise SystemExit("--probe-limit needs --price (the current price in USD, from the app)")
 
     cfg_path, env_path = botmod.profile_paths(a.profile)
     env = dict(os.environ)
     env.update(botmod.read_env_file(env_path))
     cfg = botmod.load_config(cfg_path)
     t212_env = (env.get("T212_ENV") or "demo").lower()
-    if a.probe_stop and t212_env != "demo":
-        raise SystemExit("--probe-stop is DEMO only (T212_ENV=%s)" % t212_env)
+    if (a.probe_stop or a.probe_limit) and t212_env != "demo":
+        raise SystemExit("--probe-stop and --probe-limit are DEMO only (T212_ENV=%s)" % t212_env)
     c = T212Client(t212_env, env.get("T212_API_KEY"), env.get("T212_API_SECRET"),
                    dry_run=not a.probe_stop)
     out = dict(env=t212_env, at=clock.ny_now().isoformat())
@@ -88,6 +97,8 @@ def main():
 
     if a.probe_stop:
         out["probe"] = probe_stop(c, a.probe_stop)
+    if a.probe_limit:
+        out["probe_limit"] = probe_limit(env, a.probe_limit, a.price)
 
     path = os.path.join(cfg["state_dir"], "discovery-%s.json" % time.strftime("%Y%m%d-%H%M%S"))
     with open(path, "w") as fh:
@@ -137,6 +148,43 @@ def probe_stop(c, ticker):
     time.sleep(6)
     res["orders_after_cancel"] = c.get_orders()
     show("orders after cancel (should not include the probe orders)", res["orders_after_cancel"])
+    return res
+
+
+def probe_limit(env, ticker, price):
+    """One 1-share limit buy at half the price, read back, then cancelled (and the cancel confirmed)."""
+    b = BuyClient("demo", env.get("T212_API_KEY"), env.get("T212_API_SECRET"), dry_run=False)
+    b.allowed = {ticker}
+    limit = round(price * 0.5, 2)
+    res = dict(ticker=ticker, price_given=price, limit_sent=limit)
+    print("\nProbe: limit BUY %s x 1 @ %s (half of %s). It should not fill." % (ticker, limit, price))
+    try:
+        res["limit_response"] = b.place_limit_buy(ticker, 1, limit)
+    except T212Error as e:
+        res["limit_error"] = "%s (HTTP %s) %s" % (e, e.status, e.body)
+        show("probe limit FAILED (nothing to cancel unless the app shows an order)", res)
+        return res
+    show("limit order response", res["limit_response"])
+    oid = (res["limit_response"] or {}).get("id")
+    try:
+        time.sleep(6)
+        res["orders_after_limit"] = [o for o in b.get_orders() if o.get("id") == oid]
+        show("the order as Trading 212 lists it", res["orders_after_limit"])
+        try:
+            input("\nOpen the Trading 212 app (demo) and look at this pending order. Is its limit price "
+                  "%s in USD ($) or in GBP? Write it down, then press Enter to cancel it... " % limit)
+        except EOFError:
+            pass
+    finally:
+        if oid:
+            try:
+                b.cancel_order(oid)
+            except T212Error as e:
+                print("CANCEL FAILED for %s: %s  -> cancel it in the app!" % (oid, e))
+            time.sleep(3)
+            still = b.get_order(oid)
+            res["cancelled"] = still is None or not is_active(still)
+            print("cancelled %s: %s" % (oid, "confirmed" if res["cancelled"] else "NOT CONFIRMED: cancel it in the app!"))
     return res
 
 

@@ -4,22 +4,26 @@ A personal fork of [Jakeschincariol/day-trader-skill](https://github.com/Jakesch
 set up to run unattended on a Raspberry Pi with a Trading 212 account.
 
 Every weekday morning the Pi scans the US market, scores the best setups after Trading 212's
-currency fees, and emails a shortlist. You buy the ideas you like by hand in the Trading 212 app.
-From then on a small bot manages the exits for you: a stop sell for protection, a sale at the
-target, and everything sold before the close.
+currency fees, and emails a shortlist. A small bot then trades the plan on Trading 212: a stop sell
+for protection, a sale at the target, and everything sold before the close. Every Saturday morning
+a weekly review email says how it went, after fees.
 
-**The bot never buys.** It only sells shares you bought today for an idea in today's plan.
-Dry-run is the default, and the demo account is the default.
+**Buying is off by default.** With `entry_mode` off, you buy the ideas you like by hand and the
+bot manages the exits. With automatic entries on, the bot buys the picks itself with limit orders
+at the engine's price, and then manages **only what it bought**: anything you buy yourself is left
+alone, with no alerts. Dry-run is the default, and the demo account is the default.
 
 ## How a trading day goes
 
 | New York | UK | What happens |
 | --- | --- | --- |
 | 10:16 | 15:16 | `trader_morning.py` (cron) scans, scores up to 8 ideas, emails the best 3 and writes the day's plan |
-| after you buy | | `t212-bot` sees the position and places a stop sell at the plan's stop price |
+| about 10:17 | 15:17 | with automatic entries on, `t212-bot` sends a limit buy at the plan's entry (+0.2%); unfilled after 10 min, it is cancelled |
+| after a buy | | `t212-bot` sees the position and places a stop sell at the plan's stop price |
 | any time | | at the plan's target it cancels the stop and sells at market |
 | 15:45 | 20:45 | it sells whatever is still open (15 min before the close, or earlier on half days) |
-| after that | | it emails a summary: each exit, P&L before fees, estimated fees, P&L after fees |
+| after that | | it emails a summary: each entry and exit, P&L before fees, estimated fees, P&L after fees |
+| Saturday 04:00 | Saturday 09:00 | `weekly_review.py` emails the week's scorecard and a short review written by Claude |
 
 Emails are kept to the morning ideas, the evening summary, and an URGENT email only when something
 needs you. Each alert is sent at most once a day.
@@ -29,7 +33,7 @@ needs you. Each alert is sent at most once a day.
 ```
 trader-*/            the eleven skills from the original pack (unchanged)
 trader_morning.py    the morning job: runs the skills, ranks ideas after fees, emails, writes the plan
-t212-bot/            the exit manager for Trading 212 (its own README has the details)
+t212-bot/            the Trading 212 bot and the weekly review (its own README has the details)
 deploy.sh            copies the repo to the Pi and checks every file arrived intact (sha256)
 docs/                design plans, Trading 212 API notes, email previews
 tests/               the original test suite, plus a check on this fork's layout
@@ -38,7 +42,8 @@ tests/               the original test suite, plus a check on this fork's layout
 ## Setup
 
 You need a Raspberry Pi (or any Linux box) with Python 3.9 or newer, reachable over ssh from your
-Mac. Nothing needs pip installing: everything is standard-library Python.
+Mac. Nothing needs pip installing except the optional weekly review, which uses the `anthropic`
+package in its own virtualenv (step 5).
 
 ### 1. Create your private files (all gitignored)
 
@@ -81,7 +86,28 @@ On market holidays the job writes `skipped.txt` and sends nothing.
 
 Follow [t212-bot/README.md](t212-bot/README.md): create a demo API key, run `discover.py` once,
 then install the systemd service. Turn `dry_run` off only after watching a few days of dry-run
-summaries.
+summaries. For automatic buys, see [Automatic entries](t212-bot/README.md#automatic-entries).
+
+### 5. The weekly review (optional, on the Pi)
+
+Every Saturday at 09:00 UK time the Pi builds a digest of the week from its own files, asks Claude
+(Claude Opus 5.5, through the Anthropic API) to review it, and emails the result. Python works out
+every figure; Claude only interprets them and may suggest settings, never prices. Costs roughly
+10 to 20 cents a week. Without a key it still sends the scorecard.
+
+```bash
+python3 -m venv ~/t212-review-venv
+~/t212-review-venv/bin/pip install -r <deploy dir>/t212-bot/requirements-review.txt
+echo 'export ANTHROPIC_API_KEY=...' >> ~/.trader_env    # from console.anthropic.com
+~/t212-review-venv/bin/python <deploy dir>/t212-bot/weekly_review.py --dry-run   # look first
+```
+
+Then add this cron line. The Pi runs on New York time; the script checks it is 09:xx in London
+and sends each week once, so the three wake-ups cover the weeks when the clocks change:
+
+```
+0 3-5 * * 6 . $HOME/.trader_env && $HOME/t212-review-venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/trader-reports/weekly/cron.log 2>&1
+```
 
 ## Settings worth knowing
 
@@ -94,15 +120,25 @@ summaries.
 | `fx_fee_pct` | both config files | `0.15` | Trading 212's currency fee, charged on the buy and the sell |
 | `max_fee_share_of_gain` | `trader/config.json` | `0.25` | skip an idea if fees would eat more than this share of its gain |
 | `ideas_to_score` | `trader/config.json` | `8` | ideas scored each morning before the best 3 are kept |
+| `entry_mode` | `t212-bot/config.json` | `"off"` | `"log"` writes what it would buy; `"live"` buys (also needs `AUTO_ENTRY`) |
+| `AUTO_ENTRY` | `t212-bot/.env` | `false` | second switch for real buys |
+| `max_entries_per_day` | `t212-bot/config.json` | `3` | automatic buys per day at most |
+| `weekly_review` | `t212-bot/config.json` | `true` | turn the Saturday email off without touching cron |
 
 ## When you are away from home
 
-No code changes are needed. The first works from the Trading 212 app; the other two need a
-shell on the Pi (ssh):
+No code changes are needed. The ones done in the Trading 212 app work from your phone; the
+files need a shell on the Pi (ssh):
 
-- **Take over one position:** cancel its stop in the app. The bot hands it to you for the day and
-  emails once.
-- **Pause the bot:** create a file called `STOP` in its state folder (`~/t212-bot-state/default/`).
+- **Stop all buying and selling:** remove the API key's order permission (or delete the key) in
+  the Trading 212 app. The bot's buys are refused and it stops buying for the day. Stops already
+  placed stay, but the bot can no longer take profit or sell at the close: anything it holds is
+  yours to sell in the app.
+- **Stop new buys only:** create a file called `NO_ENTRIES` in the bot's state folder
+  (`~/t212-bot-state/default/`). Exits carry on.
+- **Take over one position:** cancel its stop in the app. The bot hands it to you for the day
+  (with automatic entries on, quietly; otherwise with one email).
+- **Pause the bot:** create a file called `STOP` in the same folder.
   It stops placing or cancelling orders; stops already in place stay. Delete the file to resume.
 - **Sell everything now:** create a file called `FLATTEN_NOW` in the same folder. It sells the
   planned positions on the next check, once.

@@ -56,6 +56,7 @@ class FakeT212(object):
         self.fail = {}           # (method, path_prefix) -> list of actions: "timeout", int status
         self.stop_fills_on_cancel = set()   # tickers whose stop fills instead of cancelling
         self.market_fills = True
+        self.cash = 1000.0
         self.exchanges = [dict(id=1, name="NYSE", workingSchedules=[dict(id=71, timeEvents=[])])]
 
     # ----- set-up helpers -----
@@ -72,6 +73,18 @@ class FakeT212(object):
                                 status=status, side=side or ("SELL" if qty < 0 else "BUY"),
                                 instrument=dict(ticker=ticker, currency="USD"))
         return oid
+
+    def fill_buy(self, oid, qty=None, price=None):
+        """Fill a pending limit buy (all of it, or qty shares). The position appears."""
+        o = self.orders[oid]
+        q = o["quantity"] if qty is None else qty
+        o["filledQuantity"] = q
+        o["status"] = "FILLED" if q >= o["quantity"] else "PARTIALLY_FILLED"
+        p = self.positions.get(o["ticker"])
+        if p and p["quantity"] > 0:
+            p["quantity"] += q
+        else:
+            self.hold(o["ticker"], q, price or o["limitPrice"])
 
     def posts(self, kind=None):
         return [c for c in self.calls if c[0] == "POST" and (kind is None or c[1].endswith("/" + kind))]
@@ -122,7 +135,7 @@ class FakeT212(object):
                     return 404, None
                 return 200, o
             if method == "DELETE":
-                if not o or o["status"] not in ("NEW", "CONFIRMED"):
+                if not o or o["status"] not in ("NEW", "CONFIRMED", "PARTIALLY_FILLED"):
                     return 404, None
                 if o["ticker"] in self.stop_fills_on_cancel and o["type"] == "STOP":
                     o["status"] = "FILLED"
@@ -134,6 +147,13 @@ class FakeT212(object):
             if data["quantity"] > 0:
                 raise AssertionError("BUY stop reached the API")
             oid = self.add_order(data["ticker"], data["quantity"], "STOP", data["stopPrice"])
+            return 200, self.orders[oid]
+        if method == "POST" and path == "/equity/orders/limit":
+            if data["quantity"] <= 0:
+                raise AssertionError("limit SELL reached the API")
+            oid = self.add_order(data["ticker"], data["quantity"], "LIMIT", side="BUY")
+            self.orders[oid].update(limitPrice=data["limitPrice"], filledQuantity=0,
+                                    timeValidity=data.get("timeValidity"))
             return 200, self.orders[oid]
         if method == "POST" and path == "/equity/orders/market":
             if data["quantity"] > 0:
@@ -150,7 +170,7 @@ class FakeT212(object):
         if method == "GET" and path == "/equity/metadata/exchanges":
             return 200, self.exchanges
         if method == "GET" and path == "/equity/account/summary":
-            return 200, dict(currency="GBP", id=1, cash=dict(availableToTrade=1000))
+            return 200, dict(currency="GBP", id=1, cash=dict(availableToTrade=self.cash))
         return 404, None
 
 
@@ -169,9 +189,9 @@ class RecordingNotifier(Notifier):
         return [s for s, _ in self.sent]
 
 
-def make_client(api, clk, dry_run=False):
+def make_client(api, clk, dry_run=False, cls=T212Client):
     lim = RateLimiter(clock=clk.mono, sleep=clk.sleep, wall=clk.wall)
-    return T212Client("demo", "KEY", "SECRET", dry_run=dry_run, transport=api, limiter=lim, sleep=clk.sleep)
+    return cls("demo", "KEY", "SECRET", dry_run=dry_run, transport=api, limiter=lim, sleep=clk.sleep)
 
 
 def ny(y, mo, d, h, mi):

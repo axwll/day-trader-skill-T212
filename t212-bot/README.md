@@ -1,28 +1,29 @@
-# t212-bot: Trading 212 day-trade exit manager
+# t212-bot: Trading 212 day-trade bot
 
-This bot manages the **exits** of day trades you open by hand in the Trading 212 app. For every ticker in today's plan, from `trader_morning.py`:
+This bot manages the **exits** of today's day trades and, if you turn it on, also makes the **entries**. For every ticker in today's plan, from `trader_morning.py`:
 
 - It keeps a server-side **stop sell** on the shares you actually hold.
 - It **takes profit**: when the price reaches the plan target, it cancels the stop, then market sells.
 - It **flattens** planned positions before the close: at `flat_by` or 15 min before the close, whichever is earlier.
 - It emails you alerts and a daily summary.
 
-It **never buys**. It never touches a position that is not in today's plan. It never touches a position opened before today. **Dry-run is the default.**
+It **buys only with automatic entries switched on** (see [Automatic entries](#automatic-entries)), and then manages only what it bought. It never touches a position that is not in today's plan. It never touches a position opened before today. **Dry-run is the default.**
 
-Design: `docs/plans/trading212-daytrade-bot-plan-v2.md`. API findings: `docs/api-notes.md`.
+Design: `docs/plans/trading212-daytrade-bot-plan-v2.md` (exits), `docs/plans/trading212-daytrade-bot-plan-v3.md` (entries), `docs/plans/weekly-review-plan.md` (weekly review). API findings: `docs/api-notes.md`.
 
 ## How it fits together
 
 ```
-cron 10:16 NY  trader_morning.py  -> email + ~/trader-plans/default/YYYY-MM-DD.json
-systemd        t212-bot/bot.py    -> reads that plan, watches positions every 60 s
+cron 10:16 NY      trader_morning.py         -> email + ~/trader-plans/default/YYYY-MM-DD.json
+systemd            t212-bot/bot.py           -> reads that plan, buys (if on), watches positions every 60 s
+cron Sat 09:00 UK  t212-bot/weekly_review.py -> scorecard + Claude's review of the week, by email
 ```
 
 ## Setup on the Pi
 
 Python 3.9 standard library only: nothing to pip install.
 
-1. **Create a DEMO API key.** In the Trading 212 app, switch to Practice, then Settings > API. Scopes: `account`, `metadata`, `portfolio`, `orders:read`, `orders:execute`. Restrict it to the Pi's IP if you can.
+1. **Create a DEMO API key.** In the Trading 212 app, switch to Practice, then Settings > API. Scopes: `account`, `metadata`, `portfolio`, `orders:read`, `orders:execute`. Restrict it to the Pi's IP if you can. Removing `orders:execute` later is your off switch for all trading.
 2. **Create your private files from the examples.** Both are gitignored:
    ```
    cp .env.example .env
@@ -65,9 +66,74 @@ Python 3.9 standard library only: nothing to pip install.
 - **Demo, sending orders** (Phase 3): set `"dry_run": false` in `config.json`.
 - **Live, sending orders** (Phase 4): `T212_ENV=live` plus a separate live key, `ALLOW_LIVE=true`, `"dry_run": false`, and `--live` added to `ExecStart`. If any one is missing, the bot runs in dry-run and emails you why.
 
+## Automatic entries
+
+Off by default. Three modes, set by `entry_mode` in `config.json`:
+
+| `entry_mode` | What happens |
+|---|---|
+| `"off"` | Never buys. You buy by hand; the bot manages planned tickers you hold (the original behaviour). |
+| `"log"` | As `"off"`, plus every entry rule runs and the log and summary say "Would buy 10 @ limit $13.31" or why not. |
+| `"live"` | Buys, **only if** `.env` also has `AUTO_ENTRY=true` and `dry_run` is `false`. Otherwise it falls back to `"log"` and emails you why. |
+
+**How a buy works.** Once the plan appears (about 10:16 New York), for each pick the morning job
+marked `buy: true` (risk PASS, fresh breakout, complete plan):
+
+1. Rules, in order: not `NO_ENTRIES`/`STOP`/halted; inside 09:45 to 15:30 and 30 min before the
+   close-out; at most 30 minutes since the breakout; not already held and no open order for it;
+   `max_entries_per_day` (3) and `max_positions` (3); `max_order_value` and `max_qty_per_order`;
+   enough cash (`availableToTrade` in GBP, at a cautious 0.85 USD to GBP); the limit price between
+   the stop and the target. A failed rule is a normal skip: a line in the summary, no email.
+2. A DAY **limit buy** at the plan's entry + `entry_limit_buffer_pct` (0.2%). If the price has already
+   run away, it simply does not fill.
+3. Not filled within `entry_fill_minutes` (10): cancelled. Partly filled: the rest is cancelled and
+   the shares bought are protected.
+4. Filled: the stop goes on in the same check (pending buys are checked every 15 s).
+
+**Never twice.** The attempt is saved to disk before the order is sent. An unclear answer from
+Trading 212 is never re-sent: the bot looks for the order or the position 3 times, 30 s apart, then
+emails you once (URGENT) and leaves it. A rejected buy emails once. A refused key (you removed the
+order permission) stops buying for the rest of the day.
+
+**Only what it bought.** In `"live"` mode the bot manages only positions its own orders opened.
+If you buy something yourself, even a ticker from today's plan, the bot leaves it alone: no stop,
+no sell, no alert. If you add shares to one of the bot's positions, or cancel its stop, the bot
+hands that ticker to you for the day, quietly, with a line in the summary.
+
+**Faster near the target.** When a position is within `near_target_pct` (0.5%) of its target, the
+bot checks every `near_target_poll_seconds` (15) instead of 60, to catch brief touches. The target
+itself never changes.
+
+**Before the first live day:** run `python3 discover.py --probe-limit AAL_US_EQ --price <USD price>`
+on demo during market hours. It places a 1-share limit buy at half the price, waits for you to
+check the order in the app, then cancels it. It answers whether `limitPrice` is read in USD
+(expected) or GBP. Do not switch to `"live"` until it shows USD.
+
+## Weekly review
+
+`weekly_review.py` runs from cron on Saturdays (setup in the main README). It builds a digest of
+Monday to Friday from the morning reports and the bot's state files
+(`~/trader-reports/weekly/2026-W49.json`), sends it to Claude with the fixed instructions in
+`weekly_review_prompt.md`, and emails a scorecard, Claude's review and every idea's result after
+fees. It is read-only: it never touches orders, plans or settings.
+
+```
+python3 weekly_review.py --dry-run              # print it and save weekly/<week>.preview.html
+python3 weekly_review.py --week 2026-W48        # any past week
+python3 weekly_review.py --no-claude            # scorecard only
+```
+
+It needs `ANTHROPIC_API_KEY` in the environment and the `anthropic` package from
+`requirements-review.txt` (its own virtualenv). If either is missing, or the API call fails, the
+scorecard still goes out with one line saying why the review is missing. Older days, saved before
+the bot recorded Trading 212's own cost figures, estimate fees from share prices at
+`fx_usd_to_gbp_estimate` (0.78).
+
 ## Kill switches
 
 The kill-switch files live in the state dir, `~/t212-bot-state/default/`:
+
+- `touch NO_ENTRIES`: no new automatic buys today; exits carry on. Delete the file to allow buys again.
 
 - `touch STOP`: the bot observes only and never places or cancels anything. Delete the file to resume. Server-side stops stay in place.
 - `touch FLATTEN_NOW`: the bot flattens planned positions on its next poll. The file is then renamed to `FLATTEN_NOW.done-<date>` so it cannot fire again.
@@ -83,7 +149,7 @@ The kill-switch files live in the state dir, `~/t212-bot-state/default/`:
 
 ## Safety rules in code
 
-- There is no buy method. Any non-negative order quantity raises `BuyOrderRefused`, and a unit test checks this.
+- The client the bot uses for exits has no buy method: any non-negative quantity raises `BuyOrderRefused`, and a unit test checks this. Buying lives only in `entry_orders.BuyClient`, which is created only when `entry_mode` is `"live"`, `AUTO_ENTRY=true` and dry-run is off, and which refuses any ticker not in today's buy list.
 - Order POSTs and DELETEs are never retried blindly. An unclear result means the bot reconciles from the API first.
 - The bot refuses, and emails you `URGENT`, when it sees:
   - a price more than 2x off the plan (likely a currency mismatch),
@@ -106,11 +172,13 @@ Each email goes out **at most once per problem per day**. That memory is kept in
   - `circuit breaker tripped`
   - `flatten INCOMPLETE: positions still open`
   - `STOP kill switch active`
-  - `you removed the stop, the bot has handed it to you`
+  - `you removed the stop, the bot has handed it to you` (not sent with automatic entries on: then it is your choice)
+  - `buy result unclear` (automatic entries: check the app; the bot will not retry)
 - **ERROR**, informational: the bot keeps going.
   - API key rejected
   - plan file refused
   - stop result unclear
+  - buy rejected, or the key refused a buy (automatic entries)
   - cancel or sell not confirmed
   - no usable price for 20 checks
   - unexpected bot error
@@ -121,7 +189,8 @@ You can always take over in the app, no code changes needed:
 
 - **Move the stop:** the bot leaves it where you put it.
 - **Place your own sell (limit or market):** while it is pending, the bot waits and does nothing.
-- **Cancel the stop** (for example, to sell yourself): the bot treats that ticker as **yours for the rest of the day**. It won't put a stop back, take profit, or sell it at the close. You get one URGENT email saying so, because the position is now unprotected unless you set a stop. In dry-run there's no email.
+- **Cancel the stop** (for example, to sell yourself): the bot treats that ticker as **yours for the rest of the day**. It won't put a stop back, take profit, or sell it at the close. You get one URGENT email saying so, because the position is now unprotected unless you set a stop. In dry-run, and with automatic entries on, there's no email.
+- **Buy something yourself** with automatic entries on: it is yours. The bot never touches it, even if it is in today's plan.
 - **Sell it all yourself:** the bot sees the position is gone and records it in the summary.
 
 The next day starts fresh.

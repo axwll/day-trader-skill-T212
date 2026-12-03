@@ -15,7 +15,7 @@ except Exception:
 REPO = Path.home() / "day-trader-skill"
 REPORTS = Path.home() / "trader-reports"
 PLANS = Path(os.environ.get("TRADER_PLANS_DIR") or (Path.home() / "trader-plans"))
-PLAN_SCHEMA = 1
+PLAN_SCHEMA = 2   # 2 adds level, triggered_at, minutes_since, vs_level_pct and buy
 MAX_PICKS, MAX_TRIES, MAX_AGE_MIN = 3, 12, 30
 IDEAS_TO_SCORE = 8              # score this many, then keep the best MAX_PICKS after fees
 FX_FEE_PCT = 0.15               # Trading 212 currency conversion, charged on the buy AND the sell
@@ -435,12 +435,25 @@ def fee_rows(p):
 
 
 # ---------- plan file for the Trading 212 exit manager (t212-bot) ----------
+def plan_entry(p):
+    """One position for the bot. buy is true only for a fresh breakout the risk rules passed with a
+    complete plan: the bot never buys anything else (docs/plans/trading212-daytrade-bot-plan-v3.md)."""
+    r = p["r"]
+    last, trig, rng = r.get("last") or {}, r.get("trigger") or {}, r.get("opening_range") or {}
+    out = dict(symbol=r["symbol"], qty=p["qty"], entry=p["entry"], stop=p["stop"], target=p["target"],
+               flat_by=p["flat_by"], risk_status=p["risk"]["status"], level=rng.get("high"),
+               triggered_at=trig.get("time"), minutes_since=r.get("minutes_since"),
+               vs_level_pct=last.get("vs_level_pct"))
+    complete = None not in (out["qty"], out["stop"], out["target"], out["level"], out["minutes_since"])
+    out["buy"] = bool(complete and out["risk_status"] == "PASS" and (out["vs_level_pct"] or 0) > 0
+                      and out["minutes_since"] <= MAX_AGE_MIN)
+    return out
+
+
 def plan_doc(picks, profile, now):
     return dict(schema_version=PLAN_SCHEMA, profile=profile, date=now.strftime("%Y-%m-%d"),
                 generated_at=now.isoformat(timespec="seconds"),
-                positions=[dict(symbol=p["r"]["symbol"], qty=p["qty"], entry=p["entry"], stop=p["stop"],
-                                target=p["target"], flat_by=p["flat_by"], risk_status=p["risk"]["status"])
-                           for p in picks])
+                positions=[plan_entry(p) for p in picks])
 
 
 def write_plan_files(picks, profiles, now, base=None):

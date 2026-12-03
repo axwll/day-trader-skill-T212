@@ -1,0 +1,3 @@
+# Weekly review only (t212-bot/weekly_review.py), installed in its own venv on the Pi.
+# 0.125.0 is the newest release that installs on Python 3.9 (1.x needs 3.10+).
+anthropic==0.125.0

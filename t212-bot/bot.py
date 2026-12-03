@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Trading 212 day-trade EXIT manager.
+"""Trading 212 day-trade bot: exits for today's plan, and optionally automatic entries.
 
-Manages exits only, for tickers in today's plan that you bought by hand:
-- keeps a server-side stop sell order on each planned position,
+Exits (always):
+- keeps a server-side stop sell order on each managed position,
 - takes profit (cancel stop, then market sell) when price reaches the plan target,
-- flattens planned positions shortly before the close.
-It never buys and never touches a position that is not in today's plan.
+- flattens managed positions shortly before the close.
+
+Entries (entry_mode in config.json, see entry_orders.py):
+- "off": never buys. Manages planned tickers that you bought by hand (v2 behaviour).
+- "log": as "off", plus "WOULD buy" lines in the log and the summary.
+- "live" (also needs AUTO_ENTRY=true in .env): buys today's picks with limit orders and manages
+  ONLY what it bought. Anything you buy yourself is left alone, with no alerts.
+It never touches a position that is not in today's plan.
 
 Dry-run is the default: reads are real, orders are only logged.
 Live account orders need T212_ENV=live AND ALLOW_LIVE=true AND --live AND dry_run=false.
@@ -30,6 +36,7 @@ sys.path.insert(0, HERE)
 import exchange_clock as clock  # noqa: E402
 import instruments as instruments_mod  # noqa: E402
 import plan_loader  # noqa: E402
+from entry_orders import ENTRY_DEFAULTS, BuyClient, Entries, is_bot_owned  # noqa: E402
 import state as st  # noqa: E402
 from notifier import Notifier  # noqa: E402
 from t212_client import (AmbiguousOrderResult, AuthError, OrderRejected, T212Client,  # noqa: E402
@@ -55,6 +62,7 @@ DEFAULT_CONFIG = {
     "log_retention_days": 30,
     "exchange_timezone": "America/New_York",
 }
+DEFAULT_CONFIG.update(ENTRY_DEFAULTS)
 
 CANCEL_CONFIRM_SECONDS = 10
 SELL_CONFIRM_SECONDS = 30
@@ -195,7 +203,8 @@ def prune_old_files(state_dir, plan_dir, today, keep_days=30):
 
 # ---------- the bot ----------
 class Bot(object):
-    def __init__(self, client, notifier, cfg, now_fn=clock.ny_now, sleep=time.sleep, mono=time.monotonic):
+    def __init__(self, client, notifier, cfg, now_fn=clock.ny_now, sleep=time.sleep, mono=time.monotonic,
+                 buy_client=None):
         self.client = client
         self.notify = notifier
         self.cfg = cfg
@@ -217,6 +226,8 @@ class Bot(object):
         self.ambiguous = {}        # ticker -> monotonic time of an ambiguous order result
         self.started_at = None
         self.halted = False
+        self.fast = False          # a held ticker is near its target: check more often
+        self.entries = Entries(self, cfg.get("entry_mode", "off"), buy_client)
         os.makedirs(self.state_dir, exist_ok=True)
 
     # ----- helpers -----
@@ -228,6 +239,12 @@ class Bot(object):
 
     def entry_for(self, ticker):
         return self.managed.get(ticker)
+
+    def is_mine(self, ticker):
+        """In live entry mode the bot manages only what it bought itself; otherwise every planned ticker."""
+        if ticker not in self.managed:
+            return False
+        return is_bot_owned(self.state.ticker(ticker)) if self.entries.live else True
 
     def mark(self, ticker, state, **kw):
         prev = self.state.ticker(ticker).get("state")
@@ -355,7 +372,11 @@ class Bot(object):
         self.heartbeat()
         if now < session.open:
             return 30
+        self.fast = False
         self.cycle(now)
+        busy = [r for r in self.state.data["tickers"].values() if r.get("entry_state") in ("PENDING", "CHECKING")]
+        if self.fast or busy:
+            return min(self.cfg["poll_interval_seconds"], self.cfg["near_target_poll_seconds"])
         return self.cfg["poll_interval_seconds"]
 
     def heartbeat(self):
@@ -409,12 +430,13 @@ class Bot(object):
             return
         if not self.managed:
             return
+        self.entries.step(now)
         positions, orders = self.fetch()
         if self.check_circuit_breaker(positions):
             return
         for ticker, entry in sorted(self.managed.items()):
             rec = self.state.ticker(ticker)
-            if rec["state"] in (st.ERROR, st.SKIPPED, st.MANUAL):
+            if rec["state"] in (st.ERROR, st.SKIPPED, st.MANUAL) or not self.is_mine(ticker):
                 continue
             try:
                 self.manage(ticker, entry, positions.get(ticker), orders.get(ticker, []))
@@ -425,20 +447,20 @@ class Bot(object):
                 self.notify.error("manage:%s" % ticker, "%s: %s" % (ticker, e), repr(e))
 
     def fetch(self):
-        """Returns ({ticker: position}, {ticker: [active orders]}) for PLANNED tickers only."""
+        """Returns ({ticker: position}, {ticker: [active orders]}) for the tickers the bot manages."""
         raw_pos = self.client.get_positions()
         raw_orders = self.client.get_orders()
         positions, orders = {}, {}
         for p in raw_pos:
             t = position_ticker(p)
-            if t in self.managed:
+            if self.is_mine(t):
                 positions[t] = p
-            elif t and not self.state.flag("unmanaged:" + t):
+            elif t and not self.entries.live and t not in self.managed and not self.state.flag("unmanaged:" + t):
                 self.state.flag("unmanaged:" + t, True)
                 log.info("unmanaged position %s ignored", t)
         for o in raw_orders:
             t = order_ticker(o)
-            if t in self.managed and is_active(o):
+            if self.is_mine(t) and is_active(o):
                 orders.setdefault(t, []).append(o)
         return positions, orders
 
@@ -461,11 +483,15 @@ class Bot(object):
             self.on_flat(ticker, rec, stops)
             return
         if rec["state"] in (st.CLOSED, st.STOPPED_OUT):
-            if self.dry:
-                return   # dry-run never really sold, so the position is still there
+            if self.dry or self.entries.live:
+                return   # dry-run never really sold; in live entry mode a re-buy would be yours
             self.event("%s re-opened after it was closed (held %s); managing it again" % (ticker, held))
             self.mark(ticker, st.PLANNED, seen_stop_ids=None)
 
+        if self.entries.live and held > float(rec.get("bought_qty") or 0) + 1e-9:
+            self.hand_over_quietly(ticker, "you hold %s shares, the bot bought %s: handed to you"
+                                   % (held, rec.get("bought_qty")))
+            return
         if self.handed_over(ticker, rec, stops, other_sells, held):
             return
 
@@ -486,6 +512,8 @@ class Bot(object):
 
         if rec.get("last_qty") != held:
             self.state.set(ticker, now_iso=self.iso(), last_qty=held)
+        if price >= entry["target"] * (1 - float(self.cfg["near_target_pct"]) / 100.0):
+            self.fast = True
         log.info("%s: held %s @ %.4f | stop %.4f target %.4f | %d stop order(s) %s",
                  ticker, held, price, entry["stop"], entry["target"], len(stops),
                  "(dry stop recorded)" if rec.get("dry_stop") else "")
@@ -708,13 +736,19 @@ class Bot(object):
         self.mark(ticker, st.MANUAL, reason="stop removed in the app: handed to you")
         self.event("%s: stop %s was removed by hand with %s shares still held; hands off for today"
                    % (ticker, seen, held))
-        if self.dry:   # in dry-run you are trading by hand anyway: log only
+        if self.dry or self.entries.live:   # dry-run: you trade by hand; live entries: your choice, no alarm
             return True
         self.notify.urgent("manual:" + ticker, "%s: you removed the stop, the bot has handed it to you" % ticker,
                            "Stop order %s disappeared while %s shares are still held, and the bot did not cancel it.\n"
                            "The bot will not place a stop, take profit or sell %s at the close today.\n"
                            "%s is now unprotected unless you set a new stop." % (seen, held, ticker, ticker))
         return True
+
+    def hand_over_quietly(self, ticker, why):
+        """Live entry mode: you have clearly taken over (for example you added shares). Leave it to you:
+        no cancel, no sell, no email. One line in the summary."""
+        self.mark(ticker, st.MANUAL, reason=why)
+        self.event("%s: %s" % (ticker, why))
 
     def safe_cancel(self, order_id):
         if order_id is not None and not self.dry:
@@ -809,13 +843,35 @@ def build(args):
     t212_env, dry, reason = decide_mode(env, cfg, args.live)
     if reason:
         log.error(reason)
-    log.info("profile=%s env=%s mode=%s config=%s", args.profile, t212_env,
-             "DRY-RUN" if dry else "SENDING ORDERS", cfg_path)
+    entry_mode, buyer, entry_reason = decide_entry_mode(env, cfg, dry)
+    cfg["entry_mode"] = entry_mode
+    if entry_reason:
+        log.error(entry_reason)
+    log.info("profile=%s env=%s mode=%s entries=%s config=%s", args.profile, t212_env,
+             "DRY-RUN" if dry else "SENDING ORDERS", entry_mode, cfg_path)
     client = T212Client(t212_env, env.get("T212_API_KEY"), env.get("T212_API_SECRET"), dry_run=dry)
+    if buyer:
+        buyer = BuyClient(t212_env, env.get("T212_API_KEY"), env.get("T212_API_SECRET"), dry_run=False)
     notifier = Notifier(env, args.profile, store_dir=cfg["state_dir"])
     if reason:
         notifier.error("mode", reason)
-    return Bot(client, notifier, cfg)
+    if entry_reason:
+        notifier.error("entry-mode", entry_reason)
+    return Bot(client, notifier, cfg, buy_client=buyer or None)
+
+
+def decide_entry_mode(env, cfg, dry):
+    """Returns (entry_mode, may_buy, reason). Real buys need entry_mode "live", AUTO_ENTRY=true and no dry-run."""
+    mode = str(cfg.get("entry_mode") or "off").strip().lower()
+    if mode not in ("off", "log", "live"):
+        return "off", False, "entry_mode must be off, log or live (got %r): entries are off" % mode
+    if mode != "live":
+        return mode, False, None
+    if dry:
+        return "log", False, "entry_mode is live but the bot is in dry-run: entries in log mode only"
+    if not truthy(env.get("AUTO_ENTRY")):
+        return "log", False, "entry_mode is live but AUTO_ENTRY=true is missing from .env: log mode only"
+    return "live", True, None
 
 
 def main(argv=None):

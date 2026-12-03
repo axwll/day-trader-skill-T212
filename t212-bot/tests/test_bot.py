@@ -163,7 +163,7 @@ class PlanTests(Base):
         self.assertIsNone(plan_loader.load_plan(self.dir, "2026-11-25"))
 
     def test_schema_and_date_mismatch_refused(self):
-        self.write(dict(schema_version=2, date="2026-11-25", positions=[]))
+        self.write(dict(schema_version=3, date="2026-11-25", positions=[]))
         with self.assertRaises(plan_loader.PlanError):
             plan_loader.load_plan(self.dir, "2026-11-25")
         self.write(dict(schema_version=1, date="2026-11-24", positions=[]))

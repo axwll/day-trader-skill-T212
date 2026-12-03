@@ -11,7 +11,7 @@ Builds on v2 (`trading212-daytrade-bot-plan-v2.md`), which is implemented in `t2
    - **No trailing stops. No "letting winners run". No logic that moves a target or stop.** The goal is small, steady daily gains with a safe stop, and live trades must match what the engine simulated and emailed.
    - Improvements may only make the bot carry out those levels more faithfully.
 2. **Everything in v2 stays as it is:** the exit state machine, the caps, kill switches, email rules (urgent alerts, errors and the summary, each once per day), hand-over when you cancel a stop, and the 30-day cleanup.
-3. **Demo first.** Live account use still needs all of the v2 live latches. The choice to go live is the user's.
+3. **Demo first.** Auto-buy runs on the demo account. A live account still needs all of the v2 live latches. The choice to go live is the user's.
 4. **Python 3.9, standard library only.** The Pi runs Python 3.9.2. No `match` statements and no `X | Y` type hints.
 5. **When uncertain, do nothing and alert.** An entry that cannot be checked is skipped, never guessed.
 
@@ -28,7 +28,7 @@ Builds on v2 (`trading212-daytrade-bot-plan-v2.md`), which is implemented in `t2
 **Out of scope (v3)**
 - Trailing stops or any change to exit prices (rule 0.1).
 - Repeated intraday scans: the engine still runs once, at 10:16 NY. More scans are a later idea (section 12).
-- Per-trade approval: decision D1 picks fully automatic for demo.
+- Per-trade approval: decision D1 picks fully automatic.
 - Shorting, margin, options. Buying anything not in today's plan.
 
 ---
@@ -37,11 +37,12 @@ Builds on v2 (`trading212-daytrade-bot-plan-v2.md`), which is implemented in `t2
 
 | # | Decision | Default in this plan | Alternatives |
 |---|---|---|---|
-| D1 | Fully automatic or approve each trade? | **Fully automatic**, with the caps in section 6 | Approve by email reply (IMAP polling) or a Telegram button. It adds delay, and breakouts move fast. |
-| D2 | Order type | **Limit buy** at the entry plus a small buffer, DAY validity | Market buy. Rejected because the API has no price feed, so a limit caps the price paid. |
-| D3 | When to buy | **As soon as the plan appears** (about 10:16 NY), inside the 09:45–15:30 entry window | Wait for confirmation from a fresh price. Not possible: no price endpoint. |
+| D1 | Fully automatic or approve each trade? | **Fully automatic** (user's decision, 2026-12-03), with the caps in section 6. The user's off switch is the API key: removing its order permission from the T212 app stops all buying and selling. | Approve by email reply or a Telegram button. Rejected: it adds delay, and late manual buys were the problem being solved. |
+| D2 | Order type | **Limit buy** at the engine's entry plus a small buffer, DAY validity | Market buy. Rejected because the API has no price feed, so a limit caps the price paid. |
+| D3 | When to buy | **As soon as the plan appears** (about 10:16 NY), inside the 09:45 to 15:30 entry window. If the price has already run past the limit, the order simply does not fill and expires: accepted by the user. | Wait for confirmation from a fresh price. Not possible: no price endpoint. |
 | D4 | Position size | **The plan's `qty`** (already sized by trader-budget in USD), checked against `max_order_value` and available cash | Re-size in GBP inside the bot. Rejected: the engine sizes. |
-| D5 | How many entries a day | Phase B: **1**. Phase C: up to `max_positions` (3) | |
+| D5 | How many entries a day | **Up to 3** (`max_entries_per_day: 3`) from the start. If the weekly review shows fees eating the gains, drop to 1. Risk accepted by the user. | |
+| D6 | Which positions the bot manages | **Only what the bot itself bought** (section 7.1). Anything the user buys by hand is theirs: no stop, no sell, no alert, even for a ticker in the plan. | v2 behaviour (manage planned tickers whoever bought them). Kept only for `entry_mode` off and log. |
 
 ---
 
@@ -135,7 +136,7 @@ t212-bot/
 "max_entry_age_minutes": 30,
 "entry_limit_buffer_pct": 0.2,
 "entry_fill_minutes": 10,
-"max_entries_per_day": 1,
+"max_entries_per_day": 3,
 "fx_usd_to_gbp_max": 0.85,
 "near_target_pct": 0.5,
 "near_target_poll_seconds": 15
@@ -187,7 +188,26 @@ Other new states:
 
 **Your actions in the app:**
 - **You cancel a pending buy:** the order is missing and the bot did not cancel it. Treat it as declined: `ENTRY_SKIPPED`, reason "cancelled by you". **Never re-buy.**
-- **You cancel the stop after an automated fill:** v2's hand-over applies as it is.
+- **You cancel the stop after an automated fill:** v2's hand-over applies, without the URGENT email (section 7.1).
+
+
+### 7.1 Ownership: the bot manages only what it bought (decision D6)
+
+With `entry_mode: "live"`:
+
+- A ticker becomes the bot's only when its own buy order fills (`ENTRY_FILLED`). From then on v2
+  protection applies to the quantity the bot bought.
+- **A position the bot did not buy is ignored completely**: no stop, no take-profit, no close-out
+  sell, no URGENT or ERROR email, no "unmanaged position" warning. This holds even when the ticker
+  is in today's plan, and even when the user bought it before the bot got to it (the bot then
+  skips that entry: rule 6.6, "already held").
+- **Mixed position** (the user adds shares to a ticker the bot bought): the bot cannot tell whose
+  shares are whose, so it hands the ticker over (v2 `MANUAL`) **silently**: it cancels nothing,
+  sells nothing, sends no email, and writes one line in the daily summary.
+- If the user cancels the bot's stop, v2's hand-over applies, but without the URGENT email
+  (it is clearly the user's choice). The summary notes it.
+
+With `entry_mode` off or log, v2 behaviour is unchanged (manages planned tickers held today).
 
 ---
 
@@ -248,6 +268,11 @@ Order requests to the API are not idempotent, so a retry after a timeout could c
 - The close-out cancels a pending buy first, then sells the held position.
 - Circuit breaker, `NO_ENTRIES` and `STOP` each block entries but not exits.
 
+**Ownership (section 7.1)**
+- A position you bought, in a planned ticker, gets no stop, no sell and no email; the entry is skipped.
+- A position you bought outside the plan: no "unmanaged" warning.
+- You add shares to a bot position: handed over silently, one summary line.
+
 **Schema and faster checks**
 - A schema 1 plan never buys. Schema 2 is validated.
 - Near target, the interval switches to 15 s and back.
@@ -256,28 +281,24 @@ Order requests to the API are not idempotent, so a retry after a timeout could c
 
 ## 12. Phases and acceptance gates
 
-**Phase 0: verify.**
-- Prove `limitPrice` is in USD with one tiny far-from-market limit buy on demo, then cancel it.
-- Prove `createdAt` on a same-day position is today.
-- Prove a pending sell stop reserves shares, using `discover.py --probe-stop`.
-- Record all three in `docs/api-notes.md`.
-- *Gate:* all three answered.
+Compressed by the user's decision on 2026-12-03 ("we can test it in log mode tomorrow").
 
-**Phase A: log only on demo** (`entry_mode: "log"`).
-- You keep buying by hand. The summary shows WOULD-buy lines next to your real trades.
-- *Gate:* 5 trading days where every would-buy matches what you'd have bought (ticker, qty, limit) and every skip reason makes sense.
+**Thu 2026-12-03: build.** Code, tests, `discover.py --probe-limit`.
 
-**Phase B: real buys on demo, 1 a day** (`entry_mode: "live"`, `max_entries_per_day: 1`).
-- *Gate:* 10 trading days with:
-  - no duplicate orders;
-  - every fill protected within one check;
-  - expiries cancelled cleanly;
-  - the close-out flat every day.
+**Fri 2026-12-04: verify and log mode** (`entry_mode: "log"`).
+- Run `discover.py --probe-limit` on demo once: a 1-share limit buy far below the market, read
+  back, then cancelled. It proves `limitPrice` is in USD. Record the answer in `docs/api-notes.md`.
+- The bot runs the whole entry logic and writes `WOULD buy` lines. Exits behave as in v2.
+- *Gate:* every would-buy matches the morning email (ticker, qty, limit) and every skip reason
+  makes sense.
 
-**Phase C: up to `max_positions` on demo.**
-- *Gate:* 4 weeks of clean logs. Review results after the estimated conversion costs.
+**Mon 2026-12-07: live on demo, up to 3 a day** (`entry_mode: "live"`, `AUTO_ENTRY=true`).
+- *Watch for:* no duplicate orders; every fill protected within one check; expiries cancelled
+  cleanly; the close-out flat every day; the user's own trades left alone.
+- The weekly review (Saturdays) reports after-fee results. If fees eat the gains, set
+  `max_entries_per_day: 1`.
 
-**Phase D (optional): live account.**
+**Later (optional): live account.**
 - Separate live key with an IP restriction, the live latches, and a small test pot. **The user's decision**; nothing here is financial advice.
 
 ## 13. Later ideas (not v3)
