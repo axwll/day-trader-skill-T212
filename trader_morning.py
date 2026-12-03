@@ -511,7 +511,8 @@ def build(test):
 
     rc, o, e = run(["trader-scanner/scan.py", "orb"])
     (folder / "scan.txt").write_text(txt(o, e))
-    wl = json.loads((REPO / "trader" / "watchlist.json").read_text())
+    wl_path = REPO / "trader" / "watchlist.json"
+    wl = json.loads(wl_path.read_text()) if wl_path.exists() else {}   # none yet on a fresh install
     if rc != 0 or not wl.get("created_at", "").startswith(datetime.now(timezone.utc).strftime("%Y-%m-%d")):
         raise RuntimeError("scan failed:\n" + txt(o, e))
 

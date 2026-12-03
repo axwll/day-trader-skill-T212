@@ -126,3 +126,19 @@ class MorningFees(unittest.TestCase):
                  n_fee=1, fee_pct="0.15", fee_cap="25")
         self.assertIn("1 more had targets too close for the currency fees", self.m.render_html(x))
         self.assertIn("1 idea(s) skipped: targets too close", self.m.render_text(x))
+
+
+class MorningScanFailure(unittest.TestCase):
+    """A fresh install has no watchlist.json yet: a failed scan must say why, not FileNotFoundError."""
+
+    def test_failed_scan_with_no_watchlist_reports_the_scanner_message(self):
+        m = load_morning()
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, True)
+        os.makedirs(os.path.join(repo, "trader"))
+        m.REPO = m.Path(repo)
+        m.REPORTS = m.Path(repo) / "reports"
+        m.run = lambda args, timeout=1800: (2, "", "scan.py: The market closed at 4:00 PM ET.")
+        with self.assertRaises(RuntimeError) as cm:
+            m.build(True)
+        self.assertIn("The market closed", str(cm.exception))
