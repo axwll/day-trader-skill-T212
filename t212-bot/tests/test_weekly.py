@@ -152,33 +152,7 @@ class DigestTests(unittest.TestCase):
             self.assertNotIn(secret, text)
 
 
-# ---------------- review step ----------------
-class Msg(object):
-    def __init__(self, **kw):
-        self.__dict__.update(kw)
-
-
-def fake_sdk(text="## How the week went\nFine.\n\n## Suggestions\n- No changes this week.", stop="end_turn",
-             raise_=None):
-    sdk = types.SimpleNamespace()
-    for n in ("AuthenticationError", "RateLimitError", "APIStatusError", "APIConnectionError"):
-        setattr(sdk, n, type(n, (Exception,), {}))
-    calls = []
-
-    class Client(object):
-        def __init__(self, api_key):
-            self.messages = self
-
-        def create(self, **kw):
-            calls.append(kw)
-            if raise_:
-                raise getattr(sdk, raise_)("boom")
-            return Msg(stop_reason=stop, _request_id="req_1", content=[Msg(type="text", text=text)])
-    sdk.Anthropic = Client
-    sdk.calls = calls
-    return sdk
-
-
+# ---------------- the scorecard email ----------------
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.f = Files()
@@ -186,73 +160,48 @@ class ReviewTests(unittest.TestCase):
         normal_week(self.f)
         self.sent = []
         self.cfg = dict(R.DEFAULTS, reports_dir=self.f.reports, state_dir=self.f.state, fx_fee_pct=0.15)
-        self.env = dict(T212_ENV="demo", ANTHROPIC_API_KEY="test-key", SMTP_USER="u", SMTP_PASS="p", MAIL_TO="t")
+        self.env = dict(T212_ENV="demo", SMTP_USER="u", SMTP_PASS="p", MAIL_TO="t")
 
-    def run_review(self, sdk=None, when=datetime(2026, 12, 5, 9, 2, tzinfo=clock.UK), **flags):
-        a = dict(week=None, dry_run=False, no_claude=False, scheduled=False)
+    def run_review(self, when=datetime(2026, 12, 5, 9, 2, tzinfo=clock.UK), **flags):
+        a = dict(week=None, dry_run=False, scheduled=False)
         a.update(flags)
-        return R.run(types.SimpleNamespace(**a), self.env, self.cfg, when, sdk=sdk or fake_sdk(),
+        return R.run(types.SimpleNamespace(**a), self.env, self.cfg, when,
                      sender=lambda s, b, h=None: self.sent.append((s, b, h)))
 
-    def test_success_sends_once_with_the_review(self):
-        sdk = fake_sdk()
-        self.assertEqual(self.run_review(sdk), 0)
+    def test_sends_the_scorecard_once(self):
+        self.assertEqual(self.run_review(), 0)
         self.assertEqual(len(self.sent), 1)
         subject, body, html = self.sent[0]
         self.assertIn("weekly review 2026-W49", subject)
-        self.assertIn("HOW THE WEEK WENT", body)
+        self.assertIn("EVERY IDEA", body)
         self.assertIn("WEEKLY REVIEW", html)
-        kw = sdk.calls[0]
-        self.assertEqual(kw["model"], "claude-opus-5-5")
-        self.assertEqual(kw["output_config"], {"effort": "medium"})
-        self.assertNotIn("thinking", kw)
         self.assertTrue(os.path.exists(R.marker_path(self.f.weekly, WEEK)))
         self.assertTrue(os.path.exists(os.path.join(self.f.weekly, WEEK + ".json")))
 
-    def test_each_failure_still_sends_the_scorecard(self):
-        cases = [dict(stop="refusal"), dict(stop="max_tokens"), dict(raise_="RateLimitError"),
-                 dict(raise_="APIConnectionError"), dict(raise_="AuthenticationError"), dict(text="")]
-        for c in cases:
-            self.sent = []
-            shutil.rmtree(self.f.weekly, ignore_errors=True)
-            self.assertEqual(self.run_review(fake_sdk(**c)), 0, c)
-            self.assertEqual(len(self.sent), 1, c)
-            self.assertIn("No written review this week", self.sent[0][1], c)
-
-    def test_missing_key_or_sdk_still_sends(self):
-        self.env.pop("ANTHROPIC_API_KEY")
+    def test_free_no_paid_api(self):
+        # The tool must stay free: no Claude API call, key or package anywhere in the weekly review
+        src = open(R.__file__).read().lower()
+        for word in ("anthropic", "claude", "api_key"):
+            self.assertNotIn(word, src)
         self.run_review()
-        self.assertIn("ANTHROPIC_API_KEY is not set", self.sent[0][1])
-
-    def test_claude_text_is_escaped(self):
-        self.run_review(fake_sdk(text='## Suggestions\n- <a href="http://x">click</a> <script>x</script>'))
-        html = self.sent[0][2]
-        self.assertNotIn("<a href", html)
-        self.assertNotIn("<script>", html)
-        self.assertIn("&lt;a href", html)
+        _, body, html = self.sent[0]
+        self.assertNotIn("Claude", body + html)
+        self.assertNotIn("No written review", body + html)
 
     def test_dry_run_sends_nothing(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.run_review(dry_run=True)
-        self.assertIn("HOW THE WEEK WENT", out.getvalue())
+        self.assertIn("EVERY IDEA", out.getvalue())
         self.assertEqual(self.sent, [])
         self.assertFalse(os.path.exists(R.marker_path(self.f.weekly, WEEK)))
         self.assertTrue(os.path.exists(os.path.join(self.f.weekly, WEEK + ".preview.html")))
 
-    def test_no_claude_makes_no_call(self):
-        sdk = fake_sdk()
-        self.run_review(sdk, no_claude=True)
-        self.assertEqual(sdk.calls, [])
-        self.assertEqual(len(self.sent), 1)
-
     def test_scheduled_only_at_nine_uk_and_once(self):
-        sdk = fake_sdk()
-        self.run_review(sdk, scheduled=True, when=datetime(2026, 12, 5, 8, 0, tzinfo=clock.UK))
+        self.run_review(scheduled=True, when=datetime(2026, 12, 5, 8, 0, tzinfo=clock.UK))
         self.assertEqual(self.sent, [])
-        self.run_review(sdk, scheduled=True, when=datetime(2026, 12, 5, 9, 0, tzinfo=clock.UK))
-        self.run_review(sdk, scheduled=True, when=datetime(2026, 12, 5, 9, 59, tzinfo=clock.UK))
+        self.run_review(scheduled=True, when=datetime(2026, 12, 5, 9, 0, tzinfo=clock.UK))
+        self.run_review(scheduled=True, when=datetime(2026, 12, 5, 9, 59, tzinfo=clock.UK))
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(len(sdk.calls), 1)
 
     def test_cron_hours_cover_nine_uk_all_year(self):
         # cron fires 03:00, 04:00 and 05:00 New York on Saturdays; one of them must be 09:xx UK
@@ -266,10 +215,6 @@ class ReviewTests(unittest.TestCase):
         self.env["SMTP_PASS"] = ""
         self.assertEqual(self.run_review(), 1)
         self.assertFalse(os.path.exists(R.marker_path(self.f.weekly, WEEK)))
-
-    def test_parse_sections(self):
-        s = R.parse_sections("intro\n## A\nline\n\n- x\n### B\n- y")
-        self.assertEqual(s, [("Review", ["intro"]), ("A", ["line", "- x"]), ("B", ["- y"])])
 
 
 if __name__ == "__main__":

@@ -12,14 +12,8 @@ Dates for the first rollout (December 2026). Times are UK unless marked NY. `<de
    ```
 2. **Log mode** is set in `t212-bot/config.json` (`"entry_mode": "log"`). Nothing is bought; the
    bot writes what it would buy. Exits work as before, so you can keep buying by hand.
-3. **Weekly review setup on the Pi** (5 minutes):
-   ```bash
-   python3 -m venv ~/apps/day-trader/.venv
-   ~/apps/day-trader/.venv/bin/pip install -r <deploy dir>/t212-bot/requirements-review.txt
-   mkdir -p ~/data/day-trader/reports/weekly
-   ```
-   Add `export ANTHROPIC_API_KEY=...` to `~/.config/day-trader/env` (a key from console.anthropic.com with a
-   small spending limit), then `chmod 600 ~/.config/day-trader/env`.
+3. **Weekly review setup on the Pi:** nothing to install (scorecard only, no paid API).
+   `deploy.sh` creates `~/data/day-trader/reports/weekly`.
 
 ## Friday 4 Dec
 
@@ -41,12 +35,12 @@ Dates for the first rollout (December 2026). Times are UK unless marked NY. `<de
 - **After the close** the summary email has an ENTRY line on each card ("Would buy ..." or why not).
 - **Friday evening, check the weekly review by hand:**
   ```bash
-  ~/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --dry-run
+  python3 <deploy dir>/t212-bot/weekly_review.py --dry-run
   ```
   It prints the email and saves `~/data/day-trader/reports/weekly/2026-W49.preview.html`. Then add the cron
   line (`crontab -e`):
   ```
-  0 3-5 * * 6 . $HOME/.config/day-trader/env && $HOME/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/data/day-trader/reports/weekly/cron.log 2>&1
+  0 3-5 * * 6 . $HOME/.config/day-trader/env && /usr/bin/python3 <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/data/day-trader/reports/weekly/cron.log 2>&1
   ```
 
 ## Saturday 5 Dec

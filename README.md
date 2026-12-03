@@ -23,7 +23,7 @@ alone, with no alerts. Dry-run is the default, and the demo account is the defau
 | any time | | at the plan's target it cancels the stop and sells at market |
 | 15:45 | 20:45 | it sells whatever is still open (15 min before the close, or earlier on half days) |
 | after that | | it emails a summary: each entry and exit, P&L before fees, estimated fees, P&L after fees |
-| Saturday 04:00 | Saturday 09:00 | `weekly_review.py` emails the week's scorecard and a short review written by Claude |
+| Saturday 04:00 | Saturday 09:00 | `weekly_review.py` emails the week's scorecard |
 
 Emails are kept to the morning ideas, the evening summary, and an URGENT email only when something
 needs you. Each alert is sent at most once a day.
@@ -42,8 +42,7 @@ tests/               the original test suite, plus a check on this fork's layout
 ## Setup
 
 You need a Raspberry Pi (or any Linux box) with Python 3.9 or newer, reachable over ssh from your
-Mac. Nothing needs pip installing except the optional weekly review, which uses the `anthropic`
-package in its own virtualenv (step 5).
+Mac. Python's standard library only: nothing to pip install, and no paid services.
 
 ### 1. Create your private files (all gitignored)
 
@@ -75,7 +74,7 @@ are never touched.
 One folder per project for code and one for data, so other projects sit beside it:
 
 ```
-~/apps/day-trader/            code, from ./deploy.sh (PI_DIR); .venv/ for the weekly review
+~/apps/day-trader/            code, from ./deploy.sh (PI_DIR)
 ~/data/day-trader/plans/      the day's plan per profile (written by the morning job)
 ~/data/day-trader/state/      the bot's state and logs per profile
 ~/data/day-trader/reports/    morning reports, cron logs, weekly/ digests
@@ -105,23 +104,18 @@ summaries. For automatic buys, see [Automatic entries](t212-bot/README.md#automa
 
 ### 5. The weekly review (optional, on the Pi)
 
-Every Saturday at 09:00 UK time the Pi builds a digest of the week from its own files, asks Claude
-(Claude Opus 5.5, through the Anthropic API) to review it, and emails the result. Python works out
-every figure; Claude only interprets them and may suggest settings, never prices. Costs roughly
-10 to 20 cents a week. Without a key it still sends the scorecard.
+Every Saturday at 09:00 UK time the Pi builds a scorecard of the week from its own files (trades,
+targets hit, stops, P&L before and after fees, every idea's result) and emails it. Free: no paid API.
 
 ```bash
-python3 -m venv ~/apps/day-trader/.venv
-~/apps/day-trader/.venv/bin/pip install -r <deploy dir>/t212-bot/requirements-review.txt
-echo 'export ANTHROPIC_API_KEY=...' >> ~/.config/day-trader/env    # from console.anthropic.com
-~/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --dry-run   # look first
+python3 <deploy dir>/t212-bot/weekly_review.py --dry-run   # look first
 ```
 
 Then add this cron line. The Pi runs on New York time; the script checks it is 09:xx in London
 and sends each week once, so the three wake-ups cover the weeks when the clocks change:
 
 ```
-0 3-5 * * 6 . $HOME/.config/day-trader/env && $HOME/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/data/day-trader/reports/weekly/cron.log 2>&1
+0 3-5 * * 6 . $HOME/.config/day-trader/env && /usr/bin/python3 <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/data/day-trader/reports/weekly/cron.log 2>&1
 ```
 
 ## Settings worth knowing

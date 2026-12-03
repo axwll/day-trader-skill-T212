@@ -1,3 +1,0 @@
-# Weekly review only (t212-bot/weekly_review.py), installed in its own venv on the Pi.
-# 2.x needs Python 3.10+; the Pi runs 3.13 since the December 2026 reflash.
-anthropic==2.17.0

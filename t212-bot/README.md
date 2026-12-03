@@ -16,7 +16,7 @@ Design: `docs/plans/trading212-daytrade-bot-plan-v2.md` (exits), `docs/plans/tra
 ```
 cron 10:16 NY      trader_morning.py         -> email + ~/data/day-trader/plans/default/YYYY-MM-DD.json
 systemd            t212-bot/bot.py           -> reads that plan, buys (if on), watches positions every 60 s
-cron Sat 09:00 UK  t212-bot/weekly_review.py -> scorecard + Claude's review of the week, by email
+cron Sat 09:00 UK  t212-bot/weekly_review.py -> the week's scorecard, by email
 ```
 
 ## Setup on the Pi
@@ -113,19 +113,15 @@ check the order in the app, then cancels it. It answers whether `limitPrice` is 
 
 `weekly_review.py` runs from cron on Saturdays (setup in the main README). It builds a digest of
 Monday to Friday from the morning reports and the bot's state files
-(`~/data/day-trader/reports/weekly/2026-W49.json`), sends it to Claude with the fixed instructions in
-`weekly_review_prompt.md`, and emails a scorecard, Claude's review and every idea's result after
-fees. It is read-only: it never touches orders, plans or settings.
+(`~/data/day-trader/reports/weekly/2026-W49.json`) and emails a scorecard and every idea's result after
+fees. Free: no paid API. It is read-only: it never touches orders, plans or settings.
 
 ```
 python3 weekly_review.py --dry-run              # print it and save weekly/<week>.preview.html
 python3 weekly_review.py --week 2026-W48        # any past week
-python3 weekly_review.py --no-claude            # scorecard only
 ```
 
-It needs `ANTHROPIC_API_KEY` in the environment and the `anthropic` package from
-`requirements-review.txt` (its own virtualenv). If either is missing, or the API call fails, the
-scorecard still goes out with one line saying why the review is missing. Older days, saved before
+Older days, saved before
 the bot recorded Trading 212's own cost figures, estimate fees from share prices at
 `fx_usd_to_gbp_estimate` (0.78).
 

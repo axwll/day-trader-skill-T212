@@ -26,8 +26,6 @@
   "near_target_pct": 0.5,
   "near_target_poll_seconds": 15,
   "weekly_review": true,
-  "weekly_review_model": "claude-opus-5-5",
-  "weekly_review_effort": "medium",
   "weekly_review_weeks_back": 4,
   "reports_dir": "~/data/day-trader/reports",
   "fx_usd_to_gbp_estimate": 0.78

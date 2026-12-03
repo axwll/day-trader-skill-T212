@@ -1,3 +1,6 @@
+> **Superseded 2026-12-03:** the Claude-written review was removed so the tool stays free (no paid
+> API). `weekly_review.py` now sends the scorecard only; the Claude sections below are history.
+
 # Implementation Plan: Weekly Review Email (Claude API on the Pi)
 
 Adds a Saturday-morning email (09:00 UK time) that reviews the week's trading: what the bot did, what it cost in fees,
