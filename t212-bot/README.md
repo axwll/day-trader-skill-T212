@@ -14,7 +14,7 @@ Design: `docs/plans/trading212-daytrade-bot-plan-v2.md` (exits), `docs/plans/tra
 ## How it fits together
 
 ```
-cron 10:16 NY      trader_morning.py         -> email + ~/trader-plans/default/YYYY-MM-DD.json
+cron 10:16 NY      trader_morning.py         -> email + ~/data/day-trader/plans/default/YYYY-MM-DD.json
 systemd            t212-bot/bot.py           -> reads that plan, buys (if on), watches positions every 60 s
 cron Sat 09:00 UK  t212-bot/weekly_review.py -> scorecard + Claude's review of the week, by email
 ```
@@ -35,13 +35,13 @@ Python 3.9 standard library only: nothing to pip install.
    T212_API_KEY=...
    T212_API_SECRET=...
    ALLOW_LIVE=false
-   SMTP_HOST / SMTP_USER / SMTP_PASS / MAIL_TO   (same as ~/.trader_env)
+   SMTP_HOST / SMTP_USER / SMTP_PASS / MAIL_TO   (same as ~/.config/day-trader/env)
    ```
    Then run `chmod 600 .env`. `deploy.sh` does this for you.
 3. **Deploy from the Mac:** `cp deploy.env.example deploy.env` in the repo root and set `PI_HOST` and `PI_DIR` (gitignored). Then `./deploy.sh` (or `./deploy.sh --dry-run` first).
 4. **Phase 0, API discovery** (read-only):
    ```
-   cd ~/day-trader-skill/t212-bot && python3 discover.py
+   cd ~/apps/day-trader/t212-bot && python3 discover.py
    ```
    Then buy 1 share of something on demo and run `python3 discover.py --probe-stop AAL_US_EQ`. Write the answers into `docs/api-notes.md`. **[VERIFY] 1 (the currency of the stop price) must be answered before you turn dry-run off.**
 5. **Unit tests** (on the Mac; tests are not deployed): `cd t212-bot && python3 -m unittest discover -s tests -t tests`
@@ -113,7 +113,7 @@ check the order in the app, then cancels it. It answers whether `limitPrice` is 
 
 `weekly_review.py` runs from cron on Saturdays (setup in the main README). It builds a digest of
 Monday to Friday from the morning reports and the bot's state files
-(`~/trader-reports/weekly/2026-W49.json`), sends it to Claude with the fixed instructions in
+(`~/data/day-trader/reports/weekly/2026-W49.json`), sends it to Claude with the fixed instructions in
 `weekly_review_prompt.md`, and emails a scorecard, Claude's review and every idea's result after
 fees. It is read-only: it never touches orders, plans or settings.
 
@@ -131,7 +131,7 @@ the bot recorded Trading 212's own cost figures, estimate fees from share prices
 
 ## Kill switches
 
-The kill-switch files live in the state dir, `~/t212-bot-state/default/`:
+The kill-switch files live in the state dir, `~/data/day-trader/state/default/`:
 
 - `touch NO_ENTRIES`: no new automatic buys today; exits carry on. Delete the file to allow buys again.
 
@@ -142,10 +142,10 @@ The kill-switch files live in the state dir, `~/t212-bot-state/default/`:
 ## Logs
 
 - `journalctl -u t212-bot -f`: live console output.
-- `~/t212-bot-state/default/trades.log`: every decision with the prices used. Times in UK time.
-- `~/t212-bot-state/default/requests.log`: every API request and response. No keys.
-- `~/t212-bot-state/default/state-YYYY-MM-DD.json`: per-ticker state and the event log.
-- **Cleanup:** both logs roll over at midnight to `trades.log.YYYY-MM-DD` and `requests.log.YYYY-MM-DD`. Each morning the bot deletes anything dated more than `log_retention_days` (30) ago: old logs, day state, email memory, discovery dumps and plan files in `~/trader-plans/default`. `~/trader-reports` (the morning email job) is not touched.
+- `~/data/day-trader/state/default/trades.log`: every decision with the prices used. Times in UK time.
+- `~/data/day-trader/state/default/requests.log`: every API request and response. No keys.
+- `~/data/day-trader/state/default/state-YYYY-MM-DD.json`: per-ticker state and the event log.
+- **Cleanup:** both logs roll over at midnight to `trades.log.YYYY-MM-DD` and `requests.log.YYYY-MM-DD`. Each morning the bot deletes anything dated more than `log_retention_days` (30) ago: old logs, day state, email memory, discovery dumps and plan files in `~/data/day-trader/plans/default`. `~/data/day-trader/reports` (the morning email job) is not touched.
 
 ## Safety rules in code
 

@@ -14,19 +14,19 @@ Dates for the first rollout (December 2026). Times are UK unless marked NY. `<de
    bot writes what it would buy. Exits work as before, so you can keep buying by hand.
 3. **Weekly review setup on the Pi** (5 minutes):
    ```bash
-   python3 -m venv ~/t212-review-venv
-   ~/t212-review-venv/bin/pip install -r <deploy dir>/t212-bot/requirements-review.txt
-   mkdir -p ~/trader-reports/weekly
+   python3 -m venv ~/apps/day-trader/.venv
+   ~/apps/day-trader/.venv/bin/pip install -r <deploy dir>/t212-bot/requirements-review.txt
+   mkdir -p ~/data/day-trader/reports/weekly
    ```
-   Add `export ANTHROPIC_API_KEY=...` to `~/.trader_env` (a key from console.anthropic.com with a
-   small spending limit), then `chmod 600 ~/.trader_env`.
+   Add `export ANTHROPIC_API_KEY=...` to `~/.config/day-trader/env` (a key from console.anthropic.com with a
+   small spending limit), then `chmod 600 ~/.config/day-trader/env`.
 
 ## Friday 4 Dec
 
 - **15:16** the morning email arrives as usual.
 - **About 15:17 to 15:22** the bot loads the plan. Check what it would have bought:
   ```bash
-  grep "entry:" ~/t212-bot-state/default/trades.log
+  grep "entry:" ~/data/day-trader/state/default/trades.log
   ```
   Each pick should show `WOULD buy <TICKER> x <qty>, limit $<entry + 0.2%>` or a skip reason.
   Compare with the email: same tickers, same quantities.
@@ -41,17 +41,17 @@ Dates for the first rollout (December 2026). Times are UK unless marked NY. `<de
 - **After the close** the summary email has an ENTRY line on each card ("Would buy ..." or why not).
 - **Friday evening, check the weekly review by hand:**
   ```bash
-  ~/t212-review-venv/bin/python <deploy dir>/t212-bot/weekly_review.py --dry-run
+  ~/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --dry-run
   ```
-  It prints the email and saves `~/trader-reports/weekly/2026-W49.preview.html`. Then add the cron
+  It prints the email and saves `~/data/day-trader/reports/weekly/2026-W49.preview.html`. Then add the cron
   line (`crontab -e`):
   ```
-  0 3-5 * * 6 . $HOME/.trader_env && $HOME/t212-review-venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/trader-reports/weekly/cron.log 2>&1
+  0 3-5 * * 6 . $HOME/.config/day-trader/env && $HOME/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/data/day-trader/reports/weekly/cron.log 2>&1
   ```
 
 ## Saturday 5 Dec
 
-- **09:00** the weekly review email arrives. If not: `tail ~/trader-reports/weekly/cron.log`.
+- **09:00** the weekly review email arrives. If not: `tail ~/data/day-trader/reports/weekly/cron.log`.
 
 ## Monday 7 Dec: automatic buys (only if the probe showed $)
 
@@ -67,7 +67,7 @@ only what it bought. If you buy something yourself, the bot leaves it alone.
 **Off switches** (no laptop needed for the first):
 - Remove the API key's order permission in the Trading 212 app: no more buys, and no more bot
   sells either. Stops already placed stay; sell anything else yourself.
-- `touch ~/t212-bot-state/default/NO_ENTRIES`: no new buys today, exits carry on.
+- `touch ~/data/day-trader/state/default/NO_ENTRIES`: no new buys today, exits carry on.
 - Back to log mode: `"entry_mode": "log"` and `./deploy.sh --restart`.
 
 **If fees keep eating the gains** (the Saturday review shows it): set `"max_entries_per_day": 1`.

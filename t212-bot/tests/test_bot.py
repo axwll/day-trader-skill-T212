@@ -721,8 +721,8 @@ class ConfigPathTests(unittest.TestCase):
     def test_default_dirs_live_in_the_home_folder(self):
         cfg = botmod.load_config(None)
         home = os.path.expanduser("~")
-        self.assertEqual(cfg["plan_dir"], os.path.join(home, "trader-plans", "default"))
-        self.assertEqual(cfg["state_dir"], os.path.join(home, "t212-bot-state", "default"))
+        self.assertEqual(cfg["plan_dir"], os.path.join(home, "data", "day-trader", "plans", "default"))
+        self.assertEqual(cfg["state_dir"], os.path.join(home, "data", "day-trader", "state", "default"))
 
 
 class ModeTests(unittest.TestCase):

@@ -26,7 +26,7 @@ def write(path, data):
 
 
 class Files(object):
-    """A fake ~/trader-reports and bot state folder."""
+    """A fake ~/data/day-trader/reports and bot state folder."""
 
     def __init__(self):
         self.tmp = tempfile.mkdtemp()

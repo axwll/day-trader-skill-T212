@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build a day's bot plan file from an existing ~/trader-reports/<date>/ folder.
+"""Build a day's bot plan file from an existing ~/data/day-trader/reports/<date>/ folder.
 
 For days when trader_morning.py ran before it learned to write plan files.
 Reads each <SYMBOL>/plan.json, orders.json and verdict.json exactly the way
-trader_morning.py does, then writes ~/trader-plans/<profile>/<date>.json atomically.
+trader_morning.py does, then writes ~/data/day-trader/plans/<profile>/<date>.json atomically.
 
   python3 backfill_plan.py                      # today (New York date)
   python3 backfill_plan.py --date 2026-11-24 --print

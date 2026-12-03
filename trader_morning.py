@@ -12,9 +12,11 @@ try:
 except Exception:
     NY = UK = None
 
-REPO = Path.home() / "day-trader-skill"
-REPORTS = Path.home() / "trader-reports"
-PLANS = Path(os.environ.get("TRADER_PLANS_DIR") or (Path.home() / "trader-plans"))
+# Code lives where this file is (~/apps/day-trader on the Pi); data in ~/data/day-trader
+REPO = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("DAY_TRADER_DATA") or (Path.home() / "data" / "day-trader"))
+REPORTS = DATA / "reports"
+PLANS = Path(os.environ.get("TRADER_PLANS_DIR") or (DATA / "plans"))
 PLAN_SCHEMA = 2   # 2 adds level, triggered_at, minutes_since, vs_level_pct and buy
 MAX_PICKS, MAX_TRIES, MAX_AGE_MIN = 3, 12, 30
 IDEAS_TO_SCORE = 8              # score this many, then keep the best MAX_PICKS after fees
@@ -25,6 +27,12 @@ C = dict(bg="#f4f5f7", card="#ffffff", ink="#1f2933", muted="#6b7785",
          green="#1a7f4b", greenbg="#e7f5ee", red="#b42318", redbg="#fdecea",
          amber="#8a5a00", amberbg="#fff6df", line="#e4e7eb", head="#14213d")
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+
+
+def home_rel(path):
+    """Show a path as ~/... when it is under the home folder."""
+    s, home = str(path), str(Path.home())
+    return "~" + s[len(home):] if s == home or s.startswith(home + os.sep) else s
 
 
 # ---------- running the tools ----------
@@ -607,7 +615,7 @@ def build(test):
              as_of=tfmt(date, now.strftime("%H:%M")),
              scanned="{:,}".format(scanned) if isinstance(scanned, int) else "?",
              n_hits=len(wl["hits"]), n_aff=len(hits), n_fresh=len(cands),
-             picks=picks, skipped=skipped, gaps=gaps, folder="~/trader-reports/%s/" % date,
+             picks=picks, skipped=skipped, gaps=gaps, folder="%s/" % home_rel(REPORTS / date),
              n_fee=n_fee, fee_pct="%g" % fee_pct, fee_cap="%g" % round(fee_cap * 100))
     subject = "Trade ideas %s: %d setup%s" % (now.strftime("%a %d %b"), len(picks), "" if len(picks) == 1 else "s")
     return subject, render_text(x), render_html(x)

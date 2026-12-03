@@ -31,7 +31,7 @@ charts; changing anything based on the review; reviews more often than weekly.
 
 ```
 Saturday 09:00 UK (cron on the Pi, which runs on New York time; see section 7)
-  1. weekly_digest.py  ->  ~/trader-reports/weekly/2026-W49.json     (pure Python)
+  1. weekly_digest.py  ->  ~/data/day-trader/reports/weekly/2026-W49.json     (pure Python)
   2. weekly_review.py  ->  Claude API (digest + fixed instructions)  ->  review text
   3. weekly_review.py  ->  email (HTML + plain text)                  ->  you
 ```
@@ -47,13 +47,13 @@ Saturday 09:00 UK (cron on the Pi, which runs on New York time; see section 7)
 
 | Source | What the digest takes from it |
 | --- | --- |
-| `~/trader-reports/<date>/report.txt`, `skipped.txt` | whether the morning job ran, skipped (holiday) or failed |
-| `~/trader-reports/<date>/<SYM>/plan.json`, `orders.json` | entry, stop, target, quantity, stop and target distance in % |
-| `~/trader-reports/<date>/<SYM>/timemachine.json` | simulated odds (target first, stop first, neither) and the verdict text |
-| `~/trader-reports/<date>/<SYM>/verdict.json` | risk check PASS or BLOCK, and the reason |
-| `~/t212-bot-state/default/state-<date>.json` | per ticker: final state, exit reason, last P&L, cost and value (for fees), events, flags |
-| `~/t212-bot-state/default/notified-<date>.json` | which urgent and error emails were sent |
-| `~/trader-plans/default/<date>.json` | which ideas reached the bot, and which were rejected |
+| `~/data/day-trader/reports/<date>/report.txt`, `skipped.txt` | whether the morning job ran, skipped (holiday) or failed |
+| `~/data/day-trader/reports/<date>/<SYM>/plan.json`, `orders.json` | entry, stop, target, quantity, stop and target distance in % |
+| `~/data/day-trader/reports/<date>/<SYM>/timemachine.json` | simulated odds (target first, stop first, neither) and the verdict text |
+| `~/data/day-trader/reports/<date>/<SYM>/verdict.json` | risk check PASS or BLOCK, and the reason |
+| `~/data/day-trader/state/default/state-<date>.json` | per ticker: final state, exit reason, last P&L, cost and value (for fees), events, flags |
+| `~/data/day-trader/state/default/notified-<date>.json` | which urgent and error emails were sent |
+| `~/data/day-trader/plans/default/<date>.json` | which ideas reached the bot, and which were rejected |
 
 The digest reuses existing code instead of re-implementing it: `flatten.est_fees` for fees,
 `trader_morning.fee_math` for each idea's fee share and average after fees, and the state
@@ -101,8 +101,8 @@ One JSON file per week, schema-versioned:
 virtualenv so the rest of the repo stays standard-library only:
 
 ```bash
-python3 -m venv ~/t212-review-venv
-~/t212-review-venv/bin/pip install -r t212-bot/requirements-review.txt
+python3 -m venv ~/apps/day-trader/.venv
+~/apps/day-trader/.venv/bin/pip install -r t212-bot/requirements-review.txt
 ```
 
 The SDK's 1.x releases need Python 3.10 or newer and the Pi has 3.9, so the plan pins the 0.x line:
@@ -119,7 +119,7 @@ supports `output_config` for the effort setting).
 - Catch the SDK's typed errors (rate limit, server error, connection error, authentication error)
   and fall back to the scorecard-only email. Log the request id.
 
-**Key:** `ANTHROPIC_API_KEY` in `~/.trader_env` on the Pi (chmod 600), next to the SMTP settings.
+**Key:** `ANTHROPIC_API_KEY` in `~/.config/day-trader/env` on the Pi (chmod 600), next to the SMTP settings.
 Never in the repo, never in the digest, never in an email.
 
 **Cost:** about 10 to 20 cents a week at Claude Opus 5.5 prices ($4 per million input tokens,
@@ -147,7 +147,7 @@ change the email's layout or add links.
 ## 7. Cron and settings
 
 ```
-0 3-5 * * 6 . $HOME/.trader_env && ~/t212-review-venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/trader-reports/weekly/cron.log 2>&1
+0 3-5 * * 6 . $HOME/.config/day-trader/env && ~/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/data/day-trader/reports/weekly/cron.log 2>&1
 ```
 
 The Pi's clock is on New York time, and 09:00 UK is 03:00, 04:00 or 05:00 New York depending on the
@@ -155,7 +155,7 @@ weeks when only one country has changed its clocks. Cron cannot say "09:00 Londo
 
 - cron wakes the script at 03:00, 04:00 and 05:00 New York on Saturdays;
 - with `--scheduled`, the script exits quietly unless it is 09:xx in `Europe/London`;
-- a marker file `~/trader-reports/weekly/<week>.sent` means a week is emailed at most once,
+- a marker file `~/data/day-trader/reports/weekly/<week>.sent` means a week is emailed at most once,
   even if cron fires twice. Running by hand (no `--scheduled`) ignores the hour and the marker.
 
 New keys in `t212-bot/config.json` (defaults in code):

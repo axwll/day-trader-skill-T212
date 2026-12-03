@@ -70,14 +70,26 @@ the SEC asks for it when the news and analyst tools read its filings).
 Tests, docs and your `deploy.env` are never copied. Files the Pi writes itself (plans, state, logs)
 are never touched.
 
+### Folders on the Pi
+
+One folder per project for code and one for data, so other projects sit beside it:
+
+```
+~/apps/day-trader/            code, from ./deploy.sh (PI_DIR); .venv/ for the weekly review
+~/data/day-trader/plans/      the day's plan per profile (written by the morning job)
+~/data/day-trader/state/      the bot's state and logs per profile
+~/data/day-trader/reports/    morning reports, cron logs, weekly/ digests
+~/.config/day-trader/env      secrets for cron jobs (chmod 600), `export KEY=value` lines
+```
+
 ### 3. Schedule the morning job (on the Pi)
 
-Put the email settings the morning job uses in `~/.trader_env` (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`,
+Put the email settings the morning job uses in `~/.config/day-trader/env` (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`,
 `MAIL_TO`), then add a cron line with `crontab -e`. The Pi's clock should be on New York time,
 so 10:16 means 10:16 in New York:
 
 ```
-16 10 * * 1-5 . $HOME/.trader_env && /usr/bin/python3 <deploy dir>/trader_morning.py >> $HOME/trader-reports/cron.log 2>&1
+16 10 * * 1-5 . $HOME/.config/day-trader/env && /usr/bin/python3 <deploy dir>/trader_morning.py >> $HOME/data/day-trader/reports/cron.log 2>&1
 ```
 
 On market holidays the job writes `skipped.txt` and sends nothing.
@@ -96,17 +108,17 @@ every figure; Claude only interprets them and may suggest settings, never prices
 10 to 20 cents a week. Without a key it still sends the scorecard.
 
 ```bash
-python3 -m venv ~/t212-review-venv
-~/t212-review-venv/bin/pip install -r <deploy dir>/t212-bot/requirements-review.txt
-echo 'export ANTHROPIC_API_KEY=...' >> ~/.trader_env    # from console.anthropic.com
-~/t212-review-venv/bin/python <deploy dir>/t212-bot/weekly_review.py --dry-run   # look first
+python3 -m venv ~/apps/day-trader/.venv
+~/apps/day-trader/.venv/bin/pip install -r <deploy dir>/t212-bot/requirements-review.txt
+echo 'export ANTHROPIC_API_KEY=...' >> ~/.config/day-trader/env    # from console.anthropic.com
+~/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --dry-run   # look first
 ```
 
 Then add this cron line. The Pi runs on New York time; the script checks it is 09:xx in London
 and sends each week once, so the three wake-ups cover the weeks when the clocks change:
 
 ```
-0 3-5 * * 6 . $HOME/.trader_env && $HOME/t212-review-venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/trader-reports/weekly/cron.log 2>&1
+0 3-5 * * 6 . $HOME/.config/day-trader/env && $HOME/apps/day-trader/.venv/bin/python <deploy dir>/t212-bot/weekly_review.py --scheduled >> $HOME/data/day-trader/reports/weekly/cron.log 2>&1
 ```
 
 ## Settings worth knowing
@@ -135,7 +147,7 @@ files need a shell on the Pi (ssh):
   placed stay, but the bot can no longer take profit or sell at the close: anything it holds is
   yours to sell in the app.
 - **Stop new buys only:** create a file called `NO_ENTRIES` in the bot's state folder
-  (`~/t212-bot-state/default/`). Exits carry on.
+  (`~/data/day-trader/state/default/`). Exits carry on.
 - **Take over one position:** cancel its stop in the app. The bot hands it to you for the day
   (with automatic entries on, quietly; otherwise with one email).
 - **Pause the bot:** create a file called `STOP` in the same folder.

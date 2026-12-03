@@ -47,8 +47,8 @@ log = logging.getLogger("t212.bot")
 DEFAULT_CONFIG = {
     "profile": "default",
     "dry_run": True,
-    "plan_dir": "~/trader-plans/default",
-    "state_dir": "~/t212-bot-state/default",
+    "plan_dir": "~/data/day-trader/plans/default",
+    "state_dir": "~/data/day-trader/state/default",
     "poll_interval_seconds": 60,
     "stop_time_validity": "DAY",
     "flatten_minutes_before_close": 15,

@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPT_PATH = os.path.join(HERE, "weekly_review_prompt.md")
 
 DEFAULTS = dict(weekly_review=True, weekly_review_model="claude-opus-5-5", weekly_review_effort="medium",
-                weekly_review_weeks_back=4, reports_dir="~/trader-reports", fx_usd_to_gbp_estimate=0.78)
+                weekly_review_weeks_back=4, reports_dir="~/data/day-trader/reports", fx_usd_to_gbp_estimate=0.78)
 SCHEDULED_UK_HOUR = 9
 MAX_TOKENS = 16000
 

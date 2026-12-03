@@ -300,7 +300,7 @@ def summary_html(bot):
         mode += " Automatic buys are in log mode: nothing was bought by the bot."
     foot = ("%s P&amp;L is Trading 212's unrealised figure at the last check, in your account currency. "
             "Fees are estimated at %g%% of the money converted on each buy and each sell. "
-            "Real fills can differ. Full logs on the Pi in ~/t212-bot-state/." % (mode, pct))
+            "Real fills can differ. Full logs on the Pi in ~/data/day-trader/state/." % (mode, pct))
     kicker = "%s · %s" % ("DRY RUN" if bot.dry else "EXIT MANAGER", bot.day.isoformat())
     return E.page(kicker, title, sub, rows, footer=foot)
 

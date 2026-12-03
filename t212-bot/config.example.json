@@ -1,8 +1,8 @@
 {
   "profile": "default",
   "dry_run": true,
-  "plan_dir": "~/trader-plans/default",
-  "state_dir": "~/t212-bot-state/default",
+  "plan_dir": "~/data/day-trader/plans/default",
+  "state_dir": "~/data/day-trader/state/default",
   "poll_interval_seconds": 60,
   "stop_time_validity": "DAY",
   "flatten_minutes_before_close": 15,
@@ -29,6 +29,6 @@
   "weekly_review_model": "claude-opus-5-5",
   "weekly_review_effort": "medium",
   "weekly_review_weeks_back": 4,
-  "reports_dir": "~/trader-reports",
+  "reports_dir": "~/data/day-trader/reports",
   "fx_usd_to_gbp_estimate": 0.78
 }

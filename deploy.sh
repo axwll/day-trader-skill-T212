@@ -121,7 +121,9 @@ mkdir -p "$DIR"
 tar -xzf /tmp/day-trader-skill.tgz -C "$DIR" --no-same-owner
 rm -f /tmp/day-trader-skill.tgz
 [ -f "$DIR/t212-bot/.env" ] && chmod 600 "$DIR/t212-bot/.env"
-mkdir -p "$HOME/trader-plans/default" "$HOME/t212-bot-state/default"
+mkdir -p "$HOME/data/day-trader/plans/default" "$HOME/data/day-trader/state/default" \
+  "$HOME/data/day-trader/reports/weekly"
+mkdir -p -m 700 "$HOME/.config/day-trader"
 echo "Deployed to $DIR"
 REMOTE
 
