@@ -42,7 +42,7 @@ class Repo(unittest.TestCase):
         # Ignored: git files, gitignored personal files (trader/, deploy.env) and macOS/Python clutter.
         ignored = {"trader", "deploy.env", ".DS_Store", "__pycache__"}
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in ignored)
-        t212 = ["deploy.env.example", "deploy.sh", "docs", "t212-bot", "trader_morning.py"]   # the Trading 212 add-on
+        t212 = ["deploy.env.example", "deploy.sh", "docs", "scripts", "t212-bot", "trader_morning.py"]   # the Trading 212 add-on
         self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS + t212))
 
     def test_frontmatter_name_and_description(self):

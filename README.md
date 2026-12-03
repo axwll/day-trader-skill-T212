@@ -82,6 +82,9 @@ One folder per project for code and one for data, so other projects sit beside i
 ~/.config/day-trader/env      secrets for cron jobs (chmod 600), `export KEY=value` lines
 ```
 
+Backups: `scripts/backup.sh` (cron, 02:30 New York) writes `~/backups/day-trader-YYYY-MM-DD.tgz` on the
+Pi and keeps 14. Copy them off the Pi with `scripts/pull-backups.sh` on the Mac.
+
 ### 3. Schedule the morning job (on the Pi)
 
 Put the email settings the morning job uses in `~/.config/day-trader/env` (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`,

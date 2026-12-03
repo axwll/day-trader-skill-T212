@@ -34,7 +34,7 @@ class Instruments(object):
 
         Order of preference:
         1. <SYMBOL>_US_EQ exists (the documented format for US stocks).
-        2. An instrument whose shortName == symbol, currency matches and type is STOCK/ETF.
+        2. A US listing (ticker ends _US_EQ) whose shortName == symbol, currency matches and type is STOCK/ETF
         """
         sym = (symbol or "").upper().strip()
         if not sym:
@@ -46,7 +46,8 @@ class Instruments(object):
                 return c
         matches = [it for it in self.by_short.get(sym, [])
                    if (it.get("currencyCode") or it.get("currency")) == currency
-                   and (it.get("type") in (None, "STOCK", "ETF"))]
+                   and (it.get("type") in (None, "STOCK", "ETF"))
+                   and it.get("ticker", "").endswith("_US_EQ")]
         if len(matches) == 1:
             return matches[0]["ticker"]
         if len(matches) > 1:

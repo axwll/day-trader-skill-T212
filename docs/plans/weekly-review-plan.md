@@ -105,9 +105,8 @@ python3 -m venv ~/apps/day-trader/.venv
 ~/apps/day-trader/.venv/bin/pip install -r t212-bot/requirements-review.txt
 ```
 
-The SDK's 1.x releases need Python 3.10 or newer and the Pi has 3.9, so the plan pins the 0.x line:
-`anthropic==0.125.0`, the newest release that installs on Python 3.9 (checked 2026-12-03; it
-supports `output_config` for the effort setting).
+Update 2026-12-03: the Pi was reflashed to Python 3.13, so the pin moved to `anthropic==2.17.0`
+(checked against `weekly_review.ask_claude`: the request builds and reaches the API).
 
 **Request:**
 - Model `claude-opus-5-5`, effort `medium` (its default; set it explicitly), adaptive thinking (always on).
