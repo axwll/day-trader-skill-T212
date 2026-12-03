@@ -39,8 +39,11 @@ class Repo(unittest.TestCase):
         self.assertEqual(found, sorted(SKILLS))
 
     def test_root_matches_the_reel(self):
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS))
+        # Ignored: git files, gitignored personal files (trader/, deploy.env) and macOS/Python clutter.
+        ignored = {"trader", "deploy.env", ".DS_Store", "__pycache__"}
+        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in ignored)
+        t212 = ["deploy.env.example", "deploy.sh", "docs", "t212-bot", "trader_morning.py"]   # the Trading 212 add-on
+        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS + t212))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
@@ -68,15 +71,12 @@ class Repo(unittest.TestCase):
         self.assertEqual(market["name"], "day-trader-skill")
         self.assertEqual(market["plugins"][0]["name"], "day-trader-skill")
 
-    def test_readme_carries_the_reel_copy(self):
+    def test_readme_lists_the_skills_and_the_fine_print(self):
+        # This fork rewrote the README for its Trading 212 setup: keep the essentials, credit the original.
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = " ".join(fh.read().split())
         self.assertTrue(readme.startswith("# The Day Trader skill"))
-        for line in (ABOUT,
-                     "https://github.com/Jakeschincariol/day-trader-skill install skill",
-                     "/plugin marketplace add Jakeschincariol/day-trader-skill",
-                     "/plugin install day-trader-skill@day-trader-skill",
-                     "## Fine print"):
+        for line in ("https://github.com/Jakeschincariol/day-trader-skill", "## Fine print", "Not financial advice"):
             self.assertIn(line, readme)
         for s in SKILLS:
             self.assertIn("/" + s, readme, s)

@@ -1,0 +1,18 @@
+{
+  "profile": "default",
+  "dry_run": true,
+  "plan_dir": "~/trader-plans/default",
+  "state_dir": "~/t212-bot-state/default",
+  "poll_interval_seconds": 60,
+  "stop_time_validity": "DAY",
+  "flatten_minutes_before_close": 15,
+  "max_daily_loss": 30.0,
+  "max_positions": 3,
+  "max_order_value": 300.0,
+  "max_qty_per_order": 1000,
+  "heartbeat_email": false,
+  "log_timezone": "Europe/London",
+  "exchange_timezone": "America/New_York",
+  "log_retention_days": 30,
+  "fx_fee_pct": 0.15
+}

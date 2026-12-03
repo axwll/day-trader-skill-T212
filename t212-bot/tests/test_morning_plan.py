@@ -1,0 +1,106 @@
+"""trader_morning.py writes the plan file the bot reads (section 4 of the plan)."""
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import datetime
+
+import plan_loader
+from exchange_clock import NY
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def load_morning():
+    spec = importlib.util.spec_from_file_location("trader_morning", os.path.join(ROOT, "trader_morning.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def pick(sym, qty, entry, stop, target, status):
+    return dict(r=dict(symbol=sym), qty=qty, entry=entry, stop=stop, target=target, flat_by="15:55",
+                risk=dict(status=status, reason=None))
+
+
+class MorningPlanFile(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.m = load_morning()
+
+    def test_round_trip_through_the_bot_loader(self):
+        now = datetime(2026, 11, 25, 10, 16, 4, tzinfo=NY)
+        picks = [pick("AAL", 22, 13.28, 13.14, 13.56, "PASS"), pick("XYZ", 5, 10.0, 9.5, 11.0, "BLOCK")]
+        paths = self.m.write_plan_files(picks, ["default", "alt"], now, base=self.dir)
+        self.assertEqual([os.path.relpath(str(p), self.dir) for p in paths],
+                         ["default/2026-11-25.json", "alt/2026-11-25.json"])
+        with open(str(paths[0])) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["schema_version"], 1)
+        self.assertEqual(doc["generated_at"], "2026-11-25T10:16:04-05:00")
+        self.assertEqual(doc["positions"][0], dict(symbol="AAL", qty=22, entry=13.28, stop=13.14,
+                                                   target=13.56, flat_by="15:55", risk_status="PASS"))
+        plan = plan_loader.load_plan(os.path.join(self.dir, "default"), "2026-11-25", "default")
+        self.assertEqual([e["symbol"] for e in plan.managed], ["AAL"])
+        self.assertEqual(plan_loader.load_plan(os.path.join(self.dir, "alt"), "2026-11-25", "alt").profile, "alt")
+        self.assertEqual([f for f in os.listdir(os.path.join(self.dir, "default")) if f.startswith(".tmp")], [])
+
+    def test_empty_day_still_writes_a_plan(self):
+        now = datetime(2026, 11, 25, 10, 16, tzinfo=NY)
+        self.m.write_plan_files([], ["default"], now, base=self.dir)
+        plan = plan_loader.load_plan(os.path.join(self.dir, "default"), "2026-11-25")
+        self.assertEqual(plan.managed, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class MorningFees(unittest.TestCase):
+    """Currency fees (0.15% on the buy and again on the sell) decide which ideas make the email."""
+    def setUp(self):
+        self.m = load_morning()
+
+    def idea(self, sym, qty, entry, stop, target, tf, sf, status="PASS"):
+        p = pick(sym, qty, entry, stop, target, status)
+        p["odds"] = dict(tf=tf, sf=sf, nei=100 - tf - sf, verdict=None)
+        p["fees"] = self.m.fee_math(p)
+        return p
+
+    def test_fee_maths_matches_the_trading_212_app(self):
+        # KDP 3 Dec: 8 shares, about $277 -> the app showed ~GBP 0.32 (= 0.15%) on one side
+        f = self.m.fee_math(dict(qty=8, entry=34.89, stop=34.60, target=35.89,
+                                 odds=dict(tf=30, sf=50, nei=20)))
+        self.assertAlmostEqual(f["fee_win"], 8 * (34.89 + 35.89) * 0.0015, places=6)
+        self.assertAlmostEqual(f["net_gain"], 8.0 - f["fee_win"], places=6)
+        self.assertAlmostEqual(f["net_loss"], 8 * 0.29 + f["fee_loss"], places=6)
+        self.assertAlmostEqual(f["ev"], (30 * f["net_gain"] - 50 * f["net_loss"] - 20 * f["fee_flat"]) / 100, places=6)
+
+    def test_tight_setup_is_mostly_fees(self):
+        # VRNS 18 Nov: target only 0.4% away; fees take about three quarters of the gain
+        f = self.idea("VRNS", 6, 49.15, 49.05, 49.35, 31.8, 68.2)["fees"]
+        self.assertGreater(f["fee_share"], self.m.MAX_FEE_SHARE_OF_GAIN)
+
+    def test_ranking_puts_risk_passes_first_then_best_after_fees(self):
+        a = self.idea("AAA", 10, 10.0, 9.9, 10.2, 20, 70)            # poor after fees
+        b = self.idea("BBB", 10, 10.0, 9.7, 10.6, 45, 40)            # best after fees
+        c = self.idea("CCC", 10, 10.0, 9.7, 10.6, 60, 30, "BLOCK")   # good, but blocked
+        d = self.idea("DDD", 10, 10.0, 9.8, 10.4, 40, 50)
+        ranked = sorted([a, b, c, d], key=self.m.rank_key)
+        self.assertEqual([p["r"]["symbol"] for p in ranked], ["BBB", "DDD", "AAA", "CCC"])
+
+    def test_card_and_text_show_fees(self):
+        p = self.idea("BBB", 10, 10.0, 9.7, 10.6, 45, 40)
+        rows = "".join(self.m.fee_rows(p))
+        self.assertIn("FEES", rows)
+        self.assertIn("per trade after fees", rows)
+
+    def test_no_trade_day_explains_fee_skips(self):
+        x = dict(date="Thu 03 Dec 2026", as_of="10:16", scanned="2,000", n_hits=10, n_aff=8, n_fresh=5,
+                 picks=[], skipped=["VRNS (fees would eat 74% of the gain)"], gaps=False, folder="~/x/",
+                 n_fee=1, fee_pct="0.15", fee_cap="25")
+        self.assertIn("1 more had targets too close for the currency fees", self.m.render_html(x))
+        self.assertIn("1 idea(s) skipped: targets too close", self.m.render_text(x))

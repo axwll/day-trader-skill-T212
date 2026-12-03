@@ -1,0 +1,16 @@
+[Unit]
+Description=Trading 212 day-trade exit manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Template: @USER@ and @APP_DIR@ are filled in at install time (see t212-bot/README.md)
+User=@USER@
+WorkingDirectory=@APP_DIR@/t212-bot
+EnvironmentFile=@APP_DIR@/t212-bot/.env
+ExecStart=/usr/bin/python3 @APP_DIR@/t212-bot/bot.py --profile default
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

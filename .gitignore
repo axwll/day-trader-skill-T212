@@ -1,0 +1,23 @@
+# Secrets: API keys, SMTP password, email address
+.env
+*/.env
+!.env.example
+deploy.env
+
+# Personal settings. Commit the *.example.json files instead.
+t212-bot/config.json
+t212-bot/profiles/
+
+# The skills' working folder: your budget, SEC email, watchlists and plans
+trader/
+
+# Runtime data written on the Pi
+t212-bot/state/
+docs/pi-snapshot/
+
+# Python and macOS clutter
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+._*

@@ -1,0 +1,3 @@
+# Nothing to install: the bot uses the Python 3.9 standard library only
+# (urllib instead of requests, a small .env reader instead of python-dotenv),
+# matching the rest of this repo ("Nothing to pip install").
