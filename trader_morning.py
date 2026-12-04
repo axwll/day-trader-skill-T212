@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Morning day-trade shortlist as a beginner-friendly HTML email.
 Suggestions only: never calls trader-broker."""
-import argparse, html, json, os, smtplib, subprocess, tempfile, traceback
+import argparse, html, json, os, smtplib, subprocess, tempfile, time, traceback
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
@@ -227,7 +227,13 @@ def odds_block(o):
             f'<span style="color:{C["muted"]};">{round(o["nei"])}% neither by the close</span></div>')
 
 
-def card(i, p):
+def bot_row(o):
+    """The BOT line on a card: what the t212-bot did with this idea."""
+    col = C.get(o["color"], C["muted"])
+    return plan_row("BOT", col, o["label"], o["detail"])
+
+
+def card(i, p, bot=None):
     r = p["r"]
     t, rng, last = r["trigger"], r["opening_range"], r.get("last") or {}
     date = r.get("date", "")
@@ -249,6 +255,9 @@ def card(i, p):
 
     entry, qty, stop, target = p["entry"], p["qty"], p["stop"], p["target"]
     rows = []
+    o = (bot or {}).get(r["symbol"].upper())
+    if o:
+        rows.append(bot_row(o))
     if qty:
         rows.append(plan_row("BUY", C["ink"], "%d shares at about %s" % (qty, usd(entry)),
                              "Costs about %s" % usd(qty * entry, 0)))
@@ -311,7 +320,8 @@ def stat(label, value):
 
 
 def render_html(x):
-    cards = "".join(card(i, p) for i, p in enumerate(x["picks"], 1))
+    bot = x.get("bot")
+    cards = "".join(card(i, p, bot) for i, p in enumerate(x["picks"], 1))
     n_fee = x.get("n_fee") or 0
     fee_note = ("%d more had targets too close for the currency fees to leave a worthwhile profit. "
                 % n_fee) if n_fee else ""
@@ -342,27 +352,52 @@ def render_html(x):
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;font-family:{FONT};">
 <tr><td style="background:{C["head"]};border-radius:10px;padding:20px;color:#fff;">
 <div style="font-size:12px;letter-spacing:1px;opacity:.75;">PAPER TRADING &middot; {esc(x["date"])}</div>
-<div style="font-size:24px;font-weight:800;margin-top:4px;">Today's trade ideas</div>
+<div style="font-size:24px;font-weight:800;margin-top:4px;">{"This morning's trades" if bot is not None else "Today's trade ideas"}</div>
 <div style="font-size:13px;opacity:.85;margin-top:4px;">Prices as of {esc(x["as_of"])}</div></td></tr>
 <tr><td style="height:12px;font-size:0;">&nbsp;</td></tr>
 <tr><td style="background:{C["card"]};border:1px solid {C["line"]};border-radius:10px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-{stat("charts scanned", x["scanned"])}{stat("breakouts found", x["n_hits"])}{stat("ideas for you", len(x["picks"]))}
+{stat("charts scanned", x["scanned"])}{stat("breakouts found", x["n_hits"])}{stat("ideas for you", len(x["picks"]))}{bot_stat(bot)}
 </tr></table></td></tr>
 <tr><td style="height:12px;font-size:0;">&nbsp;</td></tr>
 <tr><td style="background:{C["amberbg"]};border-radius:10px;padding:12px 16px;font-size:13px;color:{C["amber"]};line-height:1.45;">
-<b>Read this first:</b> these are ideas, not advice. Prices move fast, so a setup may already have failed by the time you read this. Check the live price before acting. Most day traders lose money.</td></tr>
+{read_first(x)}</td></tr>
 <tr><td style="height:16px;font-size:0;">&nbsp;</td></tr>
 {cards}
 <tr><td>{skipped}{gaps}</td></tr>
 <tr><td style="font-size:12px;color:{C["muted"]};line-height:1.5;padding:4px 4px 0 4px;"><b style="color:{C["ink"]};">Plain-English guide</b>{glossary}
 <div style="margin-top:12px;">Ideas are ranked by their average result after Trading 212's currency fees ({esc(x.get("fee_pct", FX_FEE_PCT))}% on the buy and again on the sell). Ideas where fees would eat more than {esc(x.get("fee_cap", round(MAX_FEE_SHARE_OF_GAIN * 100)))}% of the gain are skipped.</div>
-<div style="margin-top:8px;">Dollar figures use the breakout price, and real fills can differ. Nothing was ordered: this job never places trades.</div></td></tr>
+<div style="margin-top:8px;">Dollar figures use the breakout price, and real fills can differ. {esc(ordered_note(x))}</div></td></tr>
 </table></td></tr></table></body></html>'''
 
 
+def bot_stat(bot):
+    if bot is None:
+        return ""
+    n = len([o for o in bot.values() if o["status"] in ("bought", "would")])
+    return stat("would buy" if any(o["status"] == "would" for o in bot.values()) else "bought", n)
+
+
+def read_first(x):
+    if x.get("bot") is not None:
+        return ("<b>Read this first:</b> the bot has already acted on these: each card's BOT line says what it "
+                "bought or why it did not. It manages only what it bought; anything else is yours to take or leave. "
+                "These are ideas, not advice. Most day traders lose money.")
+    extra = (" (The bot's results could not be read: %s.)" % esc(x["bot_error"])) if x.get("bot_error") else ""
+    return ("<b>Read this first:</b> these are ideas, not advice. Prices move fast, so a setup may already have "
+            "failed by the time you read this. Check the live price before acting. Most day traders lose money." + extra)
+
+
+def ordered_note(x):
+    if x.get("bot") is not None:
+        return ("Buys are placed by the Trading 212 bot (limit orders at the entry plus 0.2%); this email waits "
+                "for its results before sending.")
+    return "Nothing was ordered: this job never places trades."
+
+
 def render_text(x):
-    L = ["TODAY'S TRADE IDEAS - %s (paper trading)" % x["date"], "Prices as of %s" % x["as_of"],
+    L = ["%s - %s (paper trading)" % ("THIS MORNING'S TRADES" if x.get("bot") is not None else "TODAY'S TRADE IDEAS",
+                                      x["date"]), "Prices as of %s" % x["as_of"],
          "Ideas, not advice. Prices move fast; check live prices first. Most day traders lose money.", ""]
     L.append("%s charts scanned, %s breakouts, %d idea(s)." % (x["scanned"], x["n_hits"], len(x["picks"])))
     if not x["picks"]:
@@ -372,6 +407,9 @@ def render_text(x):
     for i, p in enumerate(x["picks"], 1):
         r = p["r"]
         L += ["", "%d. %s - buy near %s [%s]" % (i, r["symbol"], usd(p["entry"]), p["risk"]["status"] or "risk check unclear")]
+        o = (x.get("bot") or {}).get(r["symbol"].upper())
+        if o:
+            L.append("   BOT    %s: %s" % (o["label"].upper(), o["detail"]))
         if p["qty"]:
             L.append("   BUY    %d shares, about %s" % (p["qty"], usd(p["qty"] * p["entry"], 0)))
         if p["stop"] is not None:
@@ -393,7 +431,7 @@ def render_text(x):
                 L.append("   AVERAGE %s per trade after fees (simulated days)" % usd(f["ev"]))
         for n in p["news"][:2]:
             L.append("   News: %s" % n["title"])
-    L += ["", "Nothing was ordered: this job never places trades."]
+    L += ["", ordered_note(x)]
     return "\n".join(L)
 
 
@@ -507,7 +545,7 @@ def build(test):
         _, o, e = run(["trader-alerts/alerts.py", "clock"])
         if "NYSE OPEN," not in txt(o, e):
             (folder / "skipped.txt").write_text(txt(o, e) + "\n")
-            return None, None, None
+            return None
 
     rc, o, e = run(["trader-scanner/scan.py", "orb"])
     (folder / "scan.txt").write_text(txt(o, e))
@@ -618,8 +656,111 @@ def build(test):
              n_hits=len(wl["hits"]), n_aff=len(hits), n_fresh=len(cands),
              picks=picks, skipped=skipped, gaps=gaps, folder="%s/" % home_rel(REPORTS / date),
              n_fee=n_fee, fee_pct="%g" % fee_pct, fee_cap="%g" % round(fee_cap * 100))
-    subject = "Trade ideas %s: %d setup%s" % (now.strftime("%a %d %b"), len(picks), "" if len(picks) == 1 else "s")
-    return subject, render_text(x), render_html(x)
+    x["day"], x["subject_date"] = date, now.strftime("%a %d %b")
+    return x
+
+
+def subject_of(x):
+    n = len(x["picks"])
+    s = "Trade ideas %s: %d setup%s" % (x["subject_date"], n, "" if n == 1 else "s")
+    bot = x.get("bot")
+    if bot:
+        bought = len([o for o in bot.values() if o["status"] == "bought"])
+        would = len([o for o in bot.values() if o["status"] == "would"])
+        s += ", %d bought" % bought if not would else ", %d would buy (log mode)" % would
+    return s
+
+
+# ---------- what the t212-bot did with each pick (one email a day: wait, then report) ----------
+BOT_FINAL = ("FILLED", "SKIPPED", "EXPIRED", "REJECTED", "UNKNOWN", "WOULD_BUY")
+BOT_POLL_SECONDS = 20
+BOT_EXTRA_MINUTES = 5     # on top of the bot's entry_fill_minutes
+
+
+def bot_config(path=None):
+    """The bot's settings (entry_mode, state_dir, entry_fill_minutes), or None if there is no bot here."""
+    try:
+        with open(str(path or (REPO / "t212-bot" / "config.json"))) as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if str(cfg.get("entry_mode") or "off").lower() not in ("log", "live"):
+        return None
+    cfg["state_dir"] = os.path.expanduser(cfg.get("state_dir") or "~/data/day-trader/state/default")
+    return cfg
+
+
+def bot_records(state_dir, day):
+    """{symbol: ticker record} from the bot's day state file."""
+    try:
+        with open(os.path.join(state_dir, "state-%s.json" % day)) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if data.get("date") != day:
+        return {}
+    out = {}
+    for key, rec in (data.get("tickers") or {}).items():
+        out[str(rec.get("symbol") or key).upper()] = rec
+    return out
+
+
+def bot_final(rec):
+    return rec is not None and (rec.get("entry_state") in BOT_FINAL
+                                or (not rec.get("entry_state") and rec.get("state") in ("SKIPPED", "ERROR")))
+
+
+def friendly_reason(why):
+    why = why or ""
+    if why.startswith("too old"):
+        return "Breakout too old by the time the bot could buy (%s)" % why[len("too old: "):]
+    if why.startswith("already held"):
+        return "You already hold it: left to you"
+    return why[:1].upper() + why[1:] if why else "No reason recorded"
+
+
+def bot_outcome(rec, timed_out=False):
+    """dict(status, label, detail, color) for one pick."""
+    if rec is None:
+        return dict(status="none", label="No answer from the bot", color="amber",
+                    detail="The bot had not picked up this idea. Check the bot is running.")
+    es, a = rec.get("entry_state"), rec.get("entry_attempt") or {}
+    lim = ("limit %s" % usd(a["limit"])) if isinstance(a.get("limit"), (int, float)) else "limit unknown"
+    if es == "FILLED":
+        return dict(status="bought", label="Bought", color="green",
+                    detail="%g shares (%s). The bot now handles the stop, the target and the close."
+                    % (rec.get("bought_qty") or a.get("qty") or 0, lim))
+    if es == "WOULD_BUY":
+        return dict(status="would", label="Would buy (log mode)", color="amber",
+                    detail="%s shares, %s. Log mode: nothing was bought." % (a.get("qty"), lim))
+    if es == "EXPIRED":
+        return dict(status="not_filled", label="Not filled", color="muted",
+                    detail="The price had already moved past the %s; the order was cancelled." % lim)
+    if es == "REJECTED":
+        return dict(status="rejected", label="Rejected", color="red", detail=friendly_reason(rec.get("entry_reason")))
+    if es in ("UNKNOWN", "SENDING", "CHECKING"):
+        return dict(status="unclear", label="Check the app", color="red",
+                    detail="The buy result was unclear. The bot will not retry.")
+    if es == "PENDING":
+        return dict(status="open", label="Order still open", color="amber",
+                    detail="%s shares, %s. Still waiting to fill when this email was sent." % (a.get("qty"), lim))
+    if es == "SKIPPED" or rec.get("state") in ("SKIPPED", "ERROR"):
+        return dict(status="skipped", label="Not bought", color="muted",
+                    detail=friendly_reason(rec.get("entry_reason") or rec.get("reason")))
+    return dict(status="none", label="No answer from the bot", color="amber",
+                detail="Still waiting when this email was sent." if timed_out else "No result recorded.")
+
+
+def wait_for_bot(picks, day, cfg, sleep=time.sleep, clock=time.monotonic):
+    """Wait until the bot has a final result for every pick (or time runs out). {symbol: outcome}."""
+    syms = [p["r"]["symbol"].upper() for p in picks]
+    deadline = clock() + 60 * (float(cfg.get("entry_fill_minutes", 10)) + BOT_EXTRA_MINUTES)
+    while True:
+        recs = bot_records(cfg["state_dir"], day)
+        done = all(bot_final(recs.get(s)) for s in syms)
+        if done or clock() >= deadline:
+            return {s: bot_outcome(recs.get(s), timed_out=not done) for s in syms}
+        sleep(BOT_POLL_SECONDS)
 
 
 def main():
@@ -629,11 +770,20 @@ def main():
     ap.add_argument("--send", action="store_true", help="with --test: also send the email")
     a = ap.parse_args()
     try:
-        subject, text, htm = build(a.test)
+        x = build(a.test)
+        if x is None:
+            return   # market closed: skipped.txt written, no email
+        cfg = None if a.test else bot_config()
+        if cfg and x["picks"]:
+            try:
+                x["bot"] = wait_for_bot(x["picks"], x["day"], cfg)
+            except Exception:
+                x["bot_error"] = traceback.format_exc().strip().splitlines()[-1]
+        elif cfg:
+            x["bot"] = {}
+        subject, text, htm = subject_of(x), render_text(x), render_html(x)
     except Exception:
         subject, text, htm = "Day-trade job FAILED", traceback.format_exc(), None
-    if text is None:
-        return
     folder = REPORTS / datetime.now().strftime("%Y-%m-%d")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "report.txt").write_text(text)

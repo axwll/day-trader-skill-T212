@@ -41,7 +41,8 @@ ENTRY_DEFAULTS = {
     "entry_mode": "off",
     "no_entries_before": "09:45",
     "no_entries_after": "15:30",
-    "max_entry_age_minutes": 30,
+    "max_entry_age_minutes": 30,       # breakout age at the morning scan, as the email judges it
+    "max_plan_delay_minutes": 15,      # how late after the scan the bot may still act on the plan
     "entry_limit_buffer_pct": 0.2,
     "entry_fill_minutes": 10,
     "max_entries_per_day": 3,
@@ -165,10 +166,13 @@ class Entries(object):
         c, b = self.cfg, self.bot
         if e.get("buy_problem"):
             return self.skip(t, e["buy_problem"])
-        age = self.age_minutes(e, now)
+        age, delay = self.age_minutes(e, now)
         if age is None or age > float(c["max_entry_age_minutes"]):
-            return self.skip(t, "too old: %s minutes since the breakout (max %s)" % (
+            return self.skip(t, "too old: %s minutes since the breakout at the scan (max %s)" % (
                 "?" if age is None else int(age), c["max_entry_age_minutes"]))
+        if delay > float(c["max_plan_delay_minutes"]):
+            return self.skip(t, "plan read too late: %d minutes after the scan (max %s)" % (
+                delay, c["max_plan_delay_minutes"]))
         positions, orders = self.raw()
         if [p for p in positions if position_ticker(p) == t and float(p.get("quantity") or 0) > 0]:
             return self.skip(t, "already held (yours: the bot leaves it alone)" if self.live else "already held")
@@ -198,17 +202,19 @@ class Entries(object):
         if not self.live:
             self.set(t, entry_state=WOULD_BUY, entry_attempt=dict(at=b.iso(), qty=qty, limit=limit),
                      entry_reason=None)
-            b.event("entry: WOULD buy %s x %s, limit $%.2f (plan entry $%.2f, %d min after the breakout)"
+            b.event("entry: WOULD buy %s x %s, limit $%.2f (plan entry $%.2f, breakout %d min old at the scan)"
                     % (t, qty, limit, e["entry"], age))
             return
         self.send(t, qty, limit, e, now)
 
     def age_minutes(self, e, now):
+        """(breakout age at the morning scan, minutes since the scan). The age is judged at the scan,
+        the same way the morning email judges it; the scan-to-buy delay has its own limit."""
         ms = e.get("minutes_since")
         gen = clock.parse_ts(self.bot.plan.generated_at) if self.bot.plan is not None else None
         if not isinstance(ms, (int, float)) or gen is None:
-            return None
-        return ms + max(0.0, (now - gen).total_seconds() / 60.0)
+            return None, 0.0
+        return float(ms), max(0.0, (now - gen).total_seconds() / 60.0)
 
     def cash(self):
         if self.cash_cache is None:

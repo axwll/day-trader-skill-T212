@@ -142,3 +142,58 @@ class MorningScanFailure(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             m.build(True)
         self.assertIn("The market closed", str(cm.exception))
+
+
+class MorningWaitsForTheBot(unittest.TestCase):
+    """One email a day: the morning email waits for the bot's result on each pick."""
+
+    def setUp(self):
+        self.m = load_morning()
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.cfg = dict(state_dir=self.dir, entry_fill_minutes=10)
+
+    def state(self, tickers):
+        with open(os.path.join(self.dir, "state-2026-12-04.json"), "w") as fh:
+            json.dump(dict(date="2026-12-04", tickers=tickers), fh)
+
+    def picks(self, *syms):
+        return [dict(r=dict(symbol=s)) for s in syms]
+
+    def test_no_bot_or_entries_off_means_no_wait(self):
+        p = os.path.join(self.dir, "config.json")
+        self.assertIsNone(self.m.bot_config(p))   # no file
+        with open(p, "w") as fh:
+            json.dump(dict(entry_mode="off"), fh)
+        self.assertIsNone(self.m.bot_config(p))
+        with open(p, "w") as fh:
+            json.dump(dict(entry_mode="live", state_dir="~/x"), fh)
+        self.assertEqual(self.m.bot_config(p)["state_dir"], os.path.expanduser("~/x"))
+
+    def test_returns_as_soon_as_every_pick_has_a_result(self):
+        self.state({"AAL_US_EQ": dict(symbol="AAL", entry_state="FILLED", bought_qty=2,
+                                      entry_attempt=dict(qty=2, limit=13.31)),
+                    "F_US_EQ": dict(symbol="F", entry_state="SKIPPED",
+                                    entry_reason="too old: 32 minutes since the breakout (max 30)"),
+                    "KR_US_EQ": dict(symbol="KR", entry_state="EXPIRED", entry_attempt=dict(qty=4, limit=70.24))})
+        slept = []
+        out = self.m.wait_for_bot(self.picks("AAL", "F", "KR"), "2026-12-04", self.cfg, sleep=slept.append)
+        self.assertEqual(slept, [])
+        self.assertEqual([out[s]["status"] for s in ("AAL", "F", "KR")], ["bought", "skipped", "not_filled"])
+        self.assertIn("too old by the time the bot could buy", out["F"]["detail"])
+
+    def test_waits_while_an_order_is_open_then_gives_up(self):
+        self.state({"AAL_US_EQ": dict(symbol="AAL", entry_state="PENDING", entry_attempt=dict(qty=2, limit=13.31))})
+        t = [0.0]
+        out = self.m.wait_for_bot(self.picks("AAL", "F"), "2026-12-04", self.cfg,
+                                  sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+        self.assertGreaterEqual(t[0], 15 * 60)
+        self.assertEqual(out["AAL"]["status"], "open")
+        self.assertEqual(out["F"]["status"], "none")
+
+    def test_subject_counts_what_was_bought(self):
+        x = dict(picks=self.picks("AAL", "F"), subject_date="Fri 04 Dec",
+                 bot=dict(AAL=dict(status="bought"), F=dict(status="skipped")))
+        self.assertEqual(self.m.subject_of(x), "Trade ideas Fri 04 Dec: 2 setups, 1 bought")
+        x["bot"] = None
+        self.assertEqual(self.m.subject_of(x), "Trade ideas Fri 04 Dec: 2 setups")

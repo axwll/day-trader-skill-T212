@@ -134,6 +134,7 @@ t212-bot/
 "no_entries_before": "09:45",
 "no_entries_after": "15:30",
 "max_entry_age_minutes": 30,
+"max_plan_delay_minutes": 15,
 "entry_limit_buffer_pct": 0.2,
 "entry_fill_minutes": 10,
 "max_entries_per_day": 3,
@@ -155,7 +156,7 @@ t212-bot/
    - `risk_status == "PASS"` and `buy: true`;
    - schema 2 fields are valid, and `stop < level ≤ entry < target`;
    - the ticker resolves on T212.
-5. **Fresh enough:** `minutes_since` plus the minutes since `generated_at` is at most `max_entry_age_minutes`.
+5. **Fresh enough:** `minutes_since` (the breakout's age at the morning scan, as the email judges it) is at most `max_entry_age_minutes` (30), and the bot reads the plan at most `max_plan_delay_minutes` (15) after `generated_at`. (Changed 2026-12-04: the two used to be added together, which skipped picks the email had marked to buy, because scoring takes about 7 minutes.)
 6. **Not already bought or held:** no position in the ticker, no active order of any side for it, and no entry recorded for it today (the idempotency record, section 8).
 7. **Caps:**
    - entries today < `max_entries_per_day`;

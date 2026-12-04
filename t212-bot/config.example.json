@@ -19,6 +19,7 @@
   "no_entries_before": "09:45",
   "no_entries_after": "15:30",
   "max_entry_age_minutes": 30,
+  "max_plan_delay_minutes": 15,
   "entry_limit_buffer_pct": 0.2,
   "entry_fill_minutes": 10,
   "max_entries_per_day": 3,

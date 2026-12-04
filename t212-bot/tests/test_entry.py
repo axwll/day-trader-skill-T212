@@ -150,8 +150,19 @@ class Rules(Base):
         self.assertEqual(self.skipped(h)[1], "plan schema 1 (exits only)")
 
     def test_stale_pick(self):
-        s, why = self.skipped(self.h([e2(minutes=27)]))   # 27 + 4 minutes since 10:16 > 30
+        s, why = self.skipped(self.h([e2(minutes=31)]))   # 31 minutes old at the scan > 30
         self.assertIn("too old", why)
+
+    def test_age_is_judged_at_the_scan_not_after_the_scoring(self):
+        # today's case: 25 and 30 minutes old at 10:16, plan read at 10:23. Both are bought.
+        h = self.h([e2(minutes=25), e2(symbol="F", qty=10, entry=11.0, stop=10.8, target=11.5, level=10.95,
+                                       minutes=30)], start=ny(2026, 11, 25, 10, 23))
+        h.tick()
+        self.assertEqual(len(h.buys()), 2)
+
+    def test_plan_read_too_late(self):
+        h = self.h([e2(minutes=5)], start=ny(2026, 11, 25, 10, 32))   # 16 minutes after the 10:16 scan
+        self.assertIn("plan read too late", self.skipped(h)[1])
 
     def test_before_the_window_waits(self):
         h = self.h([e2()], start=ny(2026, 11, 25, 9, 40), generated=ny(2026, 11, 25, 9, 38))

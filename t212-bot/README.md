@@ -80,7 +80,7 @@ Off by default. Three modes, set by `entry_mode` in `config.json`:
 marked `buy: true` (risk PASS, fresh breakout, complete plan):
 
 1. Rules, in order: not `NO_ENTRIES`/`STOP`/halted; inside 09:45 to 15:30 and 30 min before the
-   close-out; at most 30 minutes since the breakout; not already held and no open order for it;
+   close-out; the breakout at most 30 minutes old at the morning scan, and the plan read at most 15 minutes after the scan; not already held and no open order for it;
    `max_entries_per_day` (3) and `max_positions` (3); `max_order_value` and `max_qty_per_order`;
    enough cash (`availableToTrade` in GBP, at a cautious 0.85 USD to GBP); the limit price between
    the stop and the target. A failed rule is a normal skip: a line in the summary, no email.
