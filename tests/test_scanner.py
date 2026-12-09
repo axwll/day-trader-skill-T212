@@ -220,6 +220,24 @@ class Network(unittest.TestCase):
         self.assertEqual(counts["requested"], 40)
         self.assertEqual(counts["fetched"], 19)
 
+    def test_429s_are_counted(self):
+        scan.YAHOO_429[0] = 0
+        self.answers([429, 429, 200])
+        scan.yahoo_get("/v7/finance/spark?symbols=TSLA&range=3mo&interval=1d")
+        self.assertEqual(scan.YAHOO_429[0], 2)
+        scan.YAHOO_429[0] = 0
+
+    def test_spark_with_workers_matches_one_at_a_time(self):
+        syms = ["AAPL", "TSLA", "NVDA", "BRK.B", "AMC", "ZZZZQX"] + ["X%02d" % i for i in range(60)]
+        self.answers([])
+        one = scan.fetch_spark(syms, "3mo", "1d", 0.3)
+        n_one = len(self.calls)
+        self.sleeps[:] = []
+        four = scan.fetch_spark(syms, "3mo", "1d", 0.3, workers=4)
+        self.assertEqual(four, one)
+        self.assertEqual(len(self.calls) - n_one, n_one)   # 4 requests, one per batch of 20
+        self.assertEqual(self.sleeps, [])                   # 4 batches, 4 workers: nobody waits
+
     def test_a_404_is_final(self):
         self.answers([404])
         with self.assertRaises(scan.ScanError):
@@ -567,6 +585,40 @@ class Cli(unittest.TestCase):
         self.assertEqual(sum(1 for c in calls if c.startswith("/v8/")), 10)
         self.assertEqual(sum(1 for c in calls if c.startswith("/v7/")), 12)   # 234 symbols, 20 a request
         self.assertTrue(all("range=1d&interval=5m" in c for c in calls))
+
+    def test_workers_find_the_same_breakouts(self):
+        bundle = json.loads(scan._read_maybe_gz(WALL))
+
+        def get(path):
+            if path.startswith("/v7/finance/spark"):
+                res = []
+                for y in path.split("symbols=")[1].split("&")[0].split(","):
+                    r = ((bundle.get(y.replace("-", ".")) or {}).get("chart") or {}).get("result")
+                    if r:
+                        closes = r[0]["indicators"]["quote"][0].get("close", [])
+                        res.append({"symbol": y, "response": [dict(r[0], indicators={"quote": [{"close": closes}]})]})
+                return json.dumps({"spark": {"result": res, "error": None}})
+            return json.dumps(bundle[path.split("/chart/")[1].split("?")[0].replace("-", ".")])
+        old_get, old_sleep, real_now = scan.yahoo_get, scan.SLEEP, scan.parse_now
+        scan.yahoo_get, scan.SLEEP = get, (lambda s: None)
+        scan.parse_now = lambda text: real_now(text or "2026-10-19 10:20")
+        uni = os.path.join(self.d, "u.txt")
+        with open(uni, "w") as fh:
+            fh.write("\n".join(sorted(bundle)) + "\n")
+        out = {}
+        try:
+            for w in ("1", "4"):
+                code, text, _ = run(["orb", "--universe", uni, "--now", "2026-10-19 10:15", "--min-price", "0",
+                                     "--max-confirm", "30", "--no-write", "--json", "--workers", w])
+                out[w] = json.loads(text)
+            code, text, _ = run(["orb", "--universe", uni, "--now", "2026-10-19 10:15", "--min-price", "0",
+                                 "--max-confirm", "30", "--no-write", "--workers", "4"])
+        finally:
+            scan.yahoo_get, scan.SLEEP, scan.parse_now = old_get, old_sleep, real_now
+        self.assertEqual(out["4"]["hits"], out["1"]["hits"])
+        self.assertEqual(out["4"]["counts"], out["1"]["counts"])
+        self.assertEqual((out["1"]["workers"], out["4"]["workers"], out["4"]["yahoo_429"]), (1, 4, 0))
+        self.assertRegex(text, r"Took \d+s with 4 requests at once; Yahoo said 429 \(too many requests\) 0 times\.")
 
     def test_plain_messages_and_exit_codes(self):
         code, _, err = run(["orb", "--offline", WALL, "--now", "2026-10-17 10:15", "--out", self.wl])

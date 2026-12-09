@@ -75,6 +75,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -87,6 +88,8 @@ SPARK_MAX = 20      # Yahoo's spark answers 400 above 20 symbols
 PAUSE = 0.3         # seconds between requests: be polite to free endpoints
 BACKOFF = 5.0       # seconds to wait before the one retry after a 429
 SLEEP = time.sleep  # tests swap this out
+YAHOO_429 = [0]     # how many times Yahoo said 429 (too many requests) in this run
+_429_LOCK = threading.Lock()
 BAR_MIN = 5
 MAX_CONFIRM = 200   # stage-2 v8 charts per orb scan, most traded first
 MIN_DAILY_BARS = 30
@@ -251,6 +254,8 @@ def yahoo_get(path):
                     e.close()
                 if e.code == 429:
                     saw_429 = True
+                    with _429_LOCK:
+                        YAHOO_429[0] += 1
                     continue
                 if e.code >= 500:
                     continue
@@ -684,7 +689,7 @@ def orb_window(now_utc, at, or_minutes, until, explicit_day=None):
 
 
 def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume=0, confirm=None,
-             max_confirm=None):
+             max_confirm=None, workers=1):
     """stage1 = {SYM: series} with closes (spark or v8). confirm(sym) -> series with highs/lows
     (None = use the stage-1 series). With confirm and max_confirm, only the max_confirm most
     traded candidates (price x volume so far) are confirmed; the rest are counted as unconfirmed.
@@ -714,13 +719,22 @@ def scan_orb(stage1, symbols, day, cutoff, or_minutes, min_price=0.0, min_volume
         cands.sort(key=lambda x: -x[2])
         counts["unconfirmed"] = len(cands) - max_confirm
         cands = cands[:max_confirm]
-    for sym, bars, _ in cands:
+    def fetch(sym):
+        try:
+            return confirm(sym), None
+        except ScanError as e:
+            return None, e
+    confirmed = None
+    if confirm is not None and workers > 1 and cands:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            confirmed = list(pool.map(fetch, [c[0] for c in cands]))   # same order as cands
+    for i, (sym, bars, _) in enumerate(cands):
         full = bars
         if confirm is not None:
-            try:
-                s2 = confirm(sym)
-            except ScanError as e:
-                failed[sym] = str(e)
+            s2, err = confirmed[i] if confirmed is not None else fetch(sym)
+            if err is not None:
+                failed[sym] = str(err)
                 continue
             full = session_bars(s2, day, cutoff)
             if not usable(full, day, cutoff, n_range):
@@ -744,19 +758,30 @@ def progress(a, msg):
         print(msg, file=sys.stderr)
 
 
-def fetch_spark(symbols, rng, interval, pause, a=None):
-    """Batches of 20. -> ({SYM: series}, {SYM: error})."""
+def fetch_spark(symbols, rng, interval, pause, a=None, workers=1):
+    """Batches of 20, `workers` requests at once (each worker pauses between its own).
+    -> ({SYM: series}, {SYM: error})."""
     data, failed = {}, {}
     batches = [symbols[i:i + SPARK_MAX] for i in range(0, len(symbols), SPARK_MAX)]
-    for k, batch in enumerate(batches):
-        if k and pause:
+    workers = max(1, int(workers or 1))
+
+    def get(k, batch):
+        if k >= workers and pause:
             SLEEP(pause)
-        wanted = {to_yahoo(s): s for s in batch}
         try:
-            got = parse_spark(yahoo_get(spark_path(batch, rng, interval)), wanted)
+            return parse_spark(yahoo_get(spark_path(batch, rng, interval)), {to_yahoo(s): s for s in batch}), None
         except (ScanError, ValueError) as e:
+            return None, e
+    if workers == 1:
+        answers = (get(k, b) for k, b in enumerate(batches))
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=workers)
+        answers = pool.map(get, range(len(batches)), batches)
+    for k, (batch, (got, err)) in enumerate(zip(batches, answers)):
+        if err is not None:
             for s in batch:
-                failed[s] = str(e)
+                failed[s] = str(err)
             continue
         for s in batch:
             if s in got:
@@ -765,6 +790,8 @@ def fetch_spark(symbols, rng, interval, pause, a=None):
                 failed[s] = "no data from Yahoo"
         if a is not None and len(batches) > 25 and (k + 1) % 50 == 0:
             progress(a, "  spark %d of %d requests" % (k + 1, len(batches)))
+    if workers > 1:
+        pool.shutdown()
     return data, failed
 
 
@@ -967,18 +994,19 @@ def cmd_orb(a):
         rng = "1d" if day == today else "5d"
         progress(a, "Stage 1: 5-minute closes for %s symbols (%d spark requests)..."
                  % ("{:,}".format(len(symbols)), (len(symbols) + SPARK_MAX - 1) // SPARK_MAX))
-        data, failed = fetch_spark(symbols, rng, "%dm" % BAR_MIN, a.pause, a)
+        data, failed = fetch_spark(symbols, rng, "%dm" % BAR_MIN, a.pause, a, a.workers)
         done = []
 
         def confirm(sym):
             if a.pause:
                 SLEEP(a.pause)
-            done.append(sym)
+            with _429_LOCK:
+                done.append(sym)
             if len(done) % 50 == 0:
                 progress(a, "  stage 2: %d v8 charts so far" % len(done))
             return parse_chart(yahoo_get(chart_path(sym, rng, "%dm" % BAR_MIN)), sym)
     hits, counts, failed2 = scan_orb(data, symbols, day, cutoff, a.or_minutes, a.min_price, a.min_volume, confirm,
-                                     a.max_confirm)
+                                     a.max_confirm, a.workers)
     failed = dict(failed or {})
     failed.update(failed2)
     nfailed = len([s for s in symbols if s in failed])
@@ -986,7 +1014,8 @@ def cmd_orb(a):
     doc = {"created_by": "trader-scanner", "created_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "orb",
            "as_of": as_of, "universe": len(symbols), "scanned": counts["scanned"], "failed": nfailed,
            "unconfirmed": counts["unconfirmed"], "source": "yahoo", "or_minutes": a.or_minutes,
-           "interval": "%dm" % BAR_MIN,
+           "interval": "%dm" % BAR_MIN, "workers": a.workers, "yahoo_429": YAHOO_429[0],
+           "seconds": round(time.time() - t0, 1),
            "filters": {"min_price": a.min_price, "min_volume": a.min_volume}, "note": NOTE, "hits": hits}
     if a.offline:
         doc["offline"] = os.path.basename(a.offline.rstrip("/"))
@@ -1003,6 +1032,10 @@ def cmd_orb(a):
              "{:,}".format(counts["scanned"]),
              (" (%s under the price / volume floor)" % "{:,}".format(counts["illiquid"])) if counts["illiquid"] else "",
              "{:,}".format(counts["candidates"]), "{:,}".format(counts["confirmed"])))
+    if not a.offline:
+        print("Took %ds with %d request%s at once; Yahoo said 429 (too many requests) %d time%s%s." % (
+            round(time.time() - t0), a.workers, "" if a.workers == 1 else "s", YAHOO_429[0],
+            "" if YAHOO_429[0] == 1 else "s", ": lower --workers if this keeps happening" if YAHOO_429[0] else ""))
     if counts["unconfirmed"]:
         print("PARTIAL: %s more candidates were not checked (only the %s most traded are; --max-confirm 0 "
               "checks all)." % ("{:,}".format(counts["unconfirmed"]), "{:,}".format(a.max_confirm)))
@@ -1051,6 +1084,8 @@ def main(argv=None):
         p.add_argument("--out", default="trader/watchlist.json")
         p.add_argument("--no-write", action="store_true")
         p.add_argument("--pause", type=float, default=PAUSE, help="seconds between requests (%.1f)" % PAUSE)
+        p.add_argument("--workers", type=int, default=1,
+                       help="Yahoo requests at once (1); each still pauses between its own requests")
         p.add_argument("--show", type=int, default=50, help="hits to print (all are written)")
         p.add_argument("--quiet", action="store_true")
         p.add_argument("--json", action="store_true")

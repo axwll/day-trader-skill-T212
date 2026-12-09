@@ -583,6 +583,9 @@ class Cli(unittest.TestCase):
         self.assertEqual(json.loads(text)[0]["result"]["status"], "waiting")
         code, _, err = run(["watchlist", "--watchlist", "missing.json"])
         self.assertIn("run /trader-scanner first", err)
+        one = run(["watchlist", "--offline", "charts", "--now", "2026-10-19 10:15", "--json"])
+        three = run(["watchlist", "--offline", "charts", "--now", "2026-10-19 10:15", "--json", "--workers", "3"])
+        self.assertEqual(three, one)   # same rows, same order, at any number of workers
 
 
 class SkillDoc(unittest.TestCase):

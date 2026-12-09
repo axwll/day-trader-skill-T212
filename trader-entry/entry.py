@@ -874,8 +874,9 @@ def cmd_watchlist(a):
     if a.offline and not os.path.isdir(a.offline):
         raise EntryError("watchlist --offline wants a folder of <TICKER>.json files")
     now = parse_now(a.now) if a.now else None
-    rows = []
-    for i, h in enumerate(hits):
+    workers = max(1, int(getattr(a, "workers", 1) or 1))
+
+    def one(i, h):
         sym = str(h["symbol"]).upper()
         o = dict(opts)
         if a.setup == "level" and o["level"] is None:
@@ -883,12 +884,18 @@ def cmd_watchlist(a):
         try:
             if a.setup == "level" and o["level"] is None:
                 raise EntryError("needs a level: --level PRICE or a \"level\" in the watchlist")
-            if i and not a.offline:
-                _sleep(PAUSE)
+            if i >= workers and not a.offline:
+                _sleep(PAUSE)   # each worker still pauses between its own requests
             chart, when = _load(a, sym, now)
-            rows.append((sym, evaluate(chart, when, **o), None))
+            return (sym, evaluate(chart, when, **o), None)
         except EntryError as e:
-            rows.append((sym, None, str(e)))
+            return (sym, None, str(e))
+    if workers == 1:
+        rows = [one(i, h) for i, h in enumerate(hits)]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            rows = list(pool.map(one, range(len(hits)), hits))   # same order as the watchlist
     if a.json:
         print(json.dumps([{"symbol": s, "result": public(r) if r else None, "error": e} for s, r, e in rows], indent=2))
     else:
@@ -942,6 +949,8 @@ def main(argv=None):
     common(p)
     p.add_argument("--watchlist", default="trader/watchlist.json")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--workers", type=int, default=1,
+                   help="charts fetched at once (default 1). Each still pauses %.1fs between its own requests." % PAUSE)
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()

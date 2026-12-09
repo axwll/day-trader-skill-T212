@@ -33,6 +33,7 @@ REJECTED = "REJECTED"     # Trading 212 refused the order
 UNKNOWN = "UNKNOWN"       # unclear and nothing showed up: needs you, never retried
 ATTEMPTED = (WOULD_BUY, SENDING, CHECKING, PENDING, FILLED, EXPIRED, REJECTED, UNKNOWN)
 
+MIN_GAIN_KEPT = 0.5       # a higher limit must keep at least half of the planned gain after fees
 RECONCILE_CHECKS = 3
 RECONCILE_GAP_SECONDS = 30
 FLATTEN_MARGIN_MINUTES = 30
@@ -43,7 +44,8 @@ ENTRY_DEFAULTS = {
     "no_entries_after": "15:30",
     "max_entry_age_minutes": 30,       # breakout age at the morning scan, as the email judges it
     "max_plan_delay_minutes": 15,      # how late after the scan the bot may still act on the plan
-    "entry_limit_buffer_pct": 0.2,
+    "entry_limit_buffer_pct": 0.2,     # the least the limit sits above the engine's entry
+    "entry_chase_share_of_gain": 0.2,  # pay up to this share of the planned gain (entry to target)
     "entry_fill_minutes": 10,
     "max_entries_per_day": 3,
     "fx_usd_to_gbp_max": 0.85,
@@ -187,7 +189,7 @@ class Entries(object):
         if open_now >= int(b.cfg["max_positions"]):
             return self.skip(t, "max_positions (%s) reached" % b.cfg["max_positions"])
         qty = int(e["qty"])
-        limit = round(e["entry"] * (1 + float(c["entry_limit_buffer_pct"]) / 100.0), 2)
+        limit = self.limit_price(e, qty)
         if not (e["stop"] < limit < e["target"]):
             return self.skip(t, "limit %.2f is not between the stop and the target" % limit)
         if qty > float(b.cfg["max_qty_per_order"]):
@@ -206,6 +208,26 @@ class Entries(object):
                     % (t, qty, limit, e["entry"], age))
             return
         self.send(t, qty, limit, e, now)
+
+    def limit_price(self, e, qty):
+        """The most the bot will pay. By the time the bot buys, a breakout has often moved on from the engine's entry,
+        so the limit sits up to entry_chase_share_of_gain of the way to the target. The stop and the
+        target never change. Falls back to the plain buffer when paying more would leave under half of
+        the planned gain after fees, or would break max_order_value."""
+        c, entry, target = self.cfg, e["entry"], e["target"]
+        base = round(entry * (1 + float(c["entry_limit_buffer_pct"]) / 100.0), 2)
+        chase = round(entry + float(c["entry_chase_share_of_gain"]) * (target - entry), 2)
+        cap = float(self.bot.cfg["max_order_value"]) / qty
+        limit = min(chase, int(cap * 100) / 100.0)
+        if limit <= base:
+            return base
+        rate = float(self.bot.cfg.get("fx_fee_pct", 0.15)) / 100.0
+
+        def net(paid):   # gain at the target after the fee on the buy and the sell, per share
+            return (target - paid) - (paid + target) * rate
+        if net(entry) <= 0 or net(limit) < MIN_GAIN_KEPT * net(entry):
+            return base
+        return limit
 
     def age_minutes(self, e, now):
         """(breakout age at the morning scan, minutes since the scan). The age is judged at the scan,

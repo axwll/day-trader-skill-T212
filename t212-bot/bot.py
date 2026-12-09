@@ -50,6 +50,7 @@ DEFAULT_CONFIG = {
     "plan_dir": "~/data/day-trader/plans/default",
     "state_dir": "~/data/day-trader/state/default",
     "poll_interval_seconds": 60,
+    "plan_poll_seconds": 5,          # while the market is open and no plan has arrived yet (until no_entries_after)
     "stop_time_validity": "DAY",
     "flatten_minutes_before_close": 15,
     "max_daily_loss": 30.0,
@@ -368,6 +369,8 @@ class Bot(object):
                 self.send_summary()
             return 60
         if not self.ensure_plan():
+            if self.waiting_for_plan(now, session):
+                return int(self.cfg["plan_poll_seconds"])   # pick the plan up within seconds of it landing
             return min(60, self.cfg["poll_interval_seconds"] * 2)
         self.heartbeat()
         if now < session.open:
@@ -378,6 +381,13 @@ class Bot(object):
         if self.fast or busy:
             return min(self.cfg["poll_interval_seconds"], self.cfg["near_target_poll_seconds"])
         return self.cfg["poll_interval_seconds"]
+
+    def waiting_for_plan(self, now, session):
+        """The market is open and buys are still allowed: the morning plan could land any second."""
+        if now < session.open:
+            return False
+        h, m = (int(x) for x in str(self.cfg["no_entries_after"]).split(":"))
+        return now < now.replace(hour=h, minute=m, second=0, microsecond=0)
 
     def heartbeat(self):
         if not self.cfg.get("heartbeat_email", True):

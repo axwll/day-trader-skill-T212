@@ -136,6 +136,7 @@ t212-bot/
 "max_entry_age_minutes": 30,
 "max_plan_delay_minutes": 15,
 "entry_limit_buffer_pct": 0.2,
+"entry_chase_share_of_gain": 0.2,
 "entry_fill_minutes": 10,
 "max_entries_per_day": 3,
 "fx_usd_to_gbp_max": 0.85,
@@ -164,7 +165,7 @@ t212-bot/
    - `qty × limit_price` ≤ `max_order_value` (USD);
    - `qty` ≤ `max_qty_per_order`.
 8. **Cash:** `availableToTrade` (GBP) ≥ `qty × limit_price × fx_usd_to_gbp_max`. The setting is a deliberately high USD→GBP rate, so the check errs on the safe side. Trading 212's own rejection is still handled (section 8).
-9. **Limit price:** `limit = round(entry × (1 + entry_limit_buffer_pct/100), 2)`. It must be **below the target** and above the stop, or skip.
+9. **Limit price:** the bot pays up to `entry_chase_share_of_gain` (20%) of the way from the entry to the target, because by the time the bot buys (about 2 minutes after the 10:16 scan starts, since 2026-12-09) many breakouts have moved on from the engine's entry. The limit is never below `entry × (1 + entry_limit_buffer_pct/100)`, never puts the order over `max_order_value`, and falls back to that plain buffer if paying more would leave under half of the planned gain after the currency fees. The stop and the target never change. The limit must be **below the target** and above the stop, or skip. Set `entry_chase_share_of_gain` to 0 for the old near-exact price.
 
 If any check fails: record `ENTRY_SKIPPED` with the reason, put it in the summary, and **send no email** (skipping is normal). Only an unexpected failure is an error.
 
@@ -240,7 +241,7 @@ Order requests to the API are not idempotent, so a retry after a timeout could c
 
 ## 10. Faster checks near the target (exits only, no price changes)
 
-- After each check, if any held, managed ticker has `currentPrice ≥ target × (1 − near_target_pct/100)`, the next sleep is `near_target_poll_seconds` (15). Otherwise it is `poll_interval_seconds` (60).
+- After each check, if any held, managed ticker has `currentPrice ≥ target × (1 − near_target_pct/100)`, the next sleep is `near_target_poll_seconds` (15). Otherwise it is `poll_interval_seconds` (60). While the market is open, before `no_entries_after`, and no plan has arrived yet, it is `plan_poll_seconds` (5), so the bot buys within seconds of the morning plan landing.
 - Rate-limit impact at 15 s: 8 calls/min, about 33% of the order-list limit (`docs/api-notes.md`), and only while near a target.
 
 ---

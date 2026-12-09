@@ -3,6 +3,7 @@
 Suggestions only: never calls trader-broker."""
 import argparse, html, json, os, smtplib, subprocess, tempfile, time, traceback
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -19,6 +20,9 @@ REPORTS = DATA / "reports"
 PLANS = Path(os.environ.get("TRADER_PLANS_DIR") or (DATA / "plans"))
 PLAN_SCHEMA = 2   # 2 adds level, triggered_at, minutes_since, vs_level_pct and buy
 MAX_PICKS, MAX_TRIES, MAX_AGE_MIN = 3, 12, 30
+SCAN_WORKERS = 4                # Yahoo requests at once in the scan (tested clean at 4 on 2026-12-09)
+CHART_WORKERS = 3               # breakout charts fetched at once from Yahoo
+SCORE_WORKERS = 4               # ideas scored at once: the time machine uses one core each
 IDEAS_TO_SCORE = 8              # score this many, then keep the best MAX_PICKS after fees
 FX_FEE_PCT = 0.15               # Trading 212 currency conversion, charged on the buy AND the sell
 MAX_FEE_SHARE_OF_GAIN = 0.25    # skip an idea when fees would eat more than this share of its gain
@@ -346,6 +350,8 @@ def render_html(x):
           ("Stop", "a price where you sell to limit a loss if the idea fails."),
           ("Target", "a price where you sell to lock in profit."),
           ("Simulated days", "10,000 replays built from this stock's own recent trading. A reality check, not a prediction.")]
+    timeline_html = (f'<div style="font-size:12px;color:{C["muted"]};margin:0 0 14px 0;">{esc(timeline(x))}</div>'
+                     if timeline(x) else "")
     glossary = "".join(f'<div style="margin-top:5px;"><b>{esc(a)}:</b> {esc(b)}</div>' for a, b in gl)
     return f'''<!doctype html><html><body style="margin:0;padding:0;background:{C["bg"]};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{C["bg"]};"><tr><td align="center" style="padding:16px 10px;">
@@ -364,7 +370,7 @@ def render_html(x):
 {read_first(x)}</td></tr>
 <tr><td style="height:16px;font-size:0;">&nbsp;</td></tr>
 {cards}
-<tr><td>{skipped}{gaps}</td></tr>
+<tr><td>{skipped}{gaps}{timeline_html}</td></tr>
 <tr><td style="font-size:12px;color:{C["muted"]};line-height:1.5;padding:4px 4px 0 4px;"><b style="color:{C["ink"]};">Plain-English guide</b>{glossary}
 <div style="margin-top:12px;">Ideas are ranked by their average result after Trading 212's currency fees ({esc(x.get("fee_pct", FX_FEE_PCT))}% on the buy and again on the sell). Ideas where fees would eat more than {esc(x.get("fee_cap", round(MAX_FEE_SHARE_OF_GAIN * 100)))}% of the gain are skipped.</div>
 <div style="margin-top:8px;">Dollar figures use the breakout price, and real fills can differ. {esc(ordered_note(x))}</div></td></tr>
@@ -376,6 +382,45 @@ def bot_stat(bot):
         return ""
     n = len([o for o in bot.values() if o["status"] in ("bought", "would")])
     return stat("would buy" if any(o["status"] == "would" for o in bot.values()) else "bought", n)
+
+
+def clock_now():
+    return datetime.now(NY) if NY else datetime.now()
+
+
+def hms(t):
+    return t.strftime("%H:%M:%S") if t is not None else "?"
+
+
+def first_order_at(recs, syms):
+    """When the bot sent (or, in log mode, would have sent) its first buy for these picks."""
+    out = []
+    for s in syms:
+        at = ((recs.get(s) or {}).get("entry_attempt") or {}).get("at")
+        try:
+            t = datetime.fromisoformat(at)
+            out.append(t.astimezone(NY) if NY and t.tzinfo else t)
+        except (TypeError, ValueError):
+            pass
+    return min(out) if out else None
+
+
+def timeline(x):
+    """One line: how long each step took this morning (New York time), and Yahoo's 429s."""
+    t = x.get("times")
+    if not t:
+        return ""
+    mins = lambda a, b: "%.1f min" % ((b - a).total_seconds() / 60.0)
+    parts = ["scan %s to %s (%s, %s at once)" % (hms(t["start"]), hms(t["scan"]), mins(t["start"], t["scan"]),
+                                                  x.get("scan_workers", "?")),
+             "breakouts checked %s" % hms(t.get("charts")), "ideas scored %s" % hms(t.get("scored")),
+             "plan to the bot %s" % hms(t.get("plan"))]
+    if x.get("first_order") is not None:
+        parts.append("first order %s, %s after the start" % (hms(x["first_order"]), mins(t["start"], x["first_order"])))
+    n = x.get("yahoo_429")
+    tail = ("Yahoo said 429 (too many requests) %d time%s: if this keeps happening, lower scan_workers in "
+            "trader/config.json." % (n, "" if n == 1 else "s")) if n else "Yahoo said no 429s."
+    return "Timeline (New York): " + "; ".join(parts) + ". " + tail
 
 
 def read_first(x):
@@ -390,8 +435,8 @@ def read_first(x):
 
 def ordered_note(x):
     if x.get("bot") is not None:
-        return ("Buys are placed by the Trading 212 bot (limit orders at the entry plus 0.2%); this email waits "
-                "for its results before sending.")
+        return ("Buys are placed by the Trading 212 bot (limit orders paying up to a fifth of the way from the entry "
+                "to the target); this email waits for its results before sending.")
     return "Nothing was ordered: this job never places trades."
 
 
@@ -432,6 +477,8 @@ def render_text(x):
         for n in p["news"][:2]:
             L.append("   News: %s" % n["title"])
     L += ["", ordered_note(x)]
+    if timeline(x):
+        L += ["", timeline(x)]
     return "\n".join(L)
 
 
@@ -535,6 +582,68 @@ def send(subject, text, htm):
         s.send_message(msg)
 
 
+def score_one(r, folder, flat_by, fee_pct, fee_cap):
+    """Exit plan, size, time machine and risk check for one breakout.
+    -> ("pick", idea) | ("skip", reason) | ("fee", reason)."""
+    sym, t, rng = r["symbol"], r["trigger"], r["opening_range"]
+    d = folder / sym
+    d.mkdir(exist_ok=True)
+    for f in ("plan.json", "orders.json", "timemachine.json", "verdict.json"):
+        (d / f).unlink(missing_ok=True)
+
+    rc, o1, e1 = run(["trader-exit/exit.py", "plan", "--symbol", sym, "--entry", str(t["price"]),
+                      "--or-high", str(rng["high"]), "--or-low", str(rng["low"]), "--setup", "orb",
+                      "--date", r["date"], "--time", t["time"], "--write", str(d / "plan.json")])
+    if rc != 0 or not (d / "plan.json").exists():
+        return "skip", "%s (exit plan: %s)" % (sym, last_line(o1, e1))
+    rc, o2, e2 = run(["trader-budget/size.py", "--plan", str(d / "plan.json"),
+                      "--write", str(d / "orders.json")])
+    if rc != 0 or not (d / "orders.json").exists():
+        return "skip", "%s (too big for your budget or limits)" % sym
+    _, o3, e3 = run(["trader-timemachine/timemachine.py", "run", "--plan", str(d / "plan.json"),
+                     "--write", str(d / "timemachine.json")])
+    _, o4, e4 = run(["trader-risk/check.py", "--orders", str(d / "orders.json"),
+                     "--out", str(d / "verdict.json")])
+
+    plan, orders = load(d / "plan.json"), load(d / "orders.json")
+    qty = exact(orders, "qty", "quantity")
+    stop = as_num(block(orders, "stop_loss").get("stop_price"))
+    target = as_num(block(orders, "take_profit").get("limit_price"))
+    if stop is None:
+        stop = exact(plan, "stop", "stop_price")
+    if target is None:
+        target = exact(plan, "target", "target_price")
+    odds = odds_of(load(d / "timemachine.json"))
+    risk = risk_of(load(d / "verdict.json"), txt(o4, e4))
+    p = dict(r=r, entry=t["price"], qty=int(qty) if qty else None, stop=stop,
+             target=target, odds=odds, risk=risk, flat_by=flat_by, news=[], news_ok=False)
+    p["fees"] = fee_math(p, fee_pct)
+    share = (p["fees"] or {}).get("fee_share")
+    if share is not None and share > fee_cap:
+        return "fee", "%s (fees would eat %d%% of the gain)" % (sym, round(share * 100))
+    return "pick", p
+
+
+def score_all(cands, to_score, workers, score):
+    """Score breakouts a few at once (one per core) until to_score have passed. Results are taken
+    in the scan's order, so the picks match scoring one by one; an extra score or two may be
+    thrown away. -> (picks, skipped reasons, how many were dropped for fees)"""
+    picks, skipped, n_fee = [], [], 0
+    queue = list(cands)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        while queue and len(picks) < to_score:
+            batch, queue = queue[:workers], queue[workers:]
+            for kind, out in pool.map(score, batch):
+                if len(picks) >= to_score:
+                    break
+                if kind == "pick":
+                    picks.append(out)
+                else:
+                    skipped.append(out)
+                    n_fee += kind == "fee"
+    return picks, skipped, n_fee
+
+
 def build(test):
     now = datetime.now(NY) if NY else datetime.now()
     date = now.strftime("%Y-%m-%d")
@@ -547,20 +656,25 @@ def build(test):
             (folder / "skipped.txt").write_text(txt(o, e) + "\n")
             return None
 
-    rc, o, e = run(["trader-scanner/scan.py", "orb"])
+    cfg_path = REPO / "trader" / "config.json"
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}   # none yet on a fresh install
+    scan_workers = max(1, int(cfg.get("scan_workers", SCAN_WORKERS)))
+    rc, o, e = run(["trader-scanner/scan.py", "orb", "--workers", str(scan_workers)])
+    times = dict(start=now, scan=clock_now())
     (folder / "scan.txt").write_text(txt(o, e))
     wl_path = REPO / "trader" / "watchlist.json"
     wl = json.loads(wl_path.read_text()) if wl_path.exists() else {}   # none yet on a fresh install
     if rc != 0 or not wl.get("created_at", "").startswith(datetime.now(timezone.utc).strftime("%Y-%m-%d")):
         raise RuntimeError("scan failed:\n" + txt(o, e))
 
-    cfg = json.loads((REPO / "trader" / "config.json").read_text())
     flat_by = cfg.get("flat_by", "15:55")
     hits = [h for h in wl["hits"] if h["price"] <= cfg.get("max_order_usd", 10 ** 9)]
     (REPO / "trader" / "watchlist_affordable.json").write_text(json.dumps(dict(wl, hits=hits)))
     _, o, e = run(["trader-entry/entry.py", "watchlist", "--setup", "orb", "--json",
-                   "--watchlist", "trader/watchlist_affordable.json"])
+                   "--watchlist", "trader/watchlist_affordable.json",
+                   "--workers", str(int(cfg.get("chart_workers", CHART_WORKERS)))])
     rows = json.loads(o)
+    times["charts"] = clock_now()
 
     cands = []
     for row in rows:
@@ -578,53 +692,11 @@ def build(test):
     fee_pct = float(cfg.get("fx_fee_pct", FX_FEE_PCT))
     fee_cap = float(cfg.get("max_fee_share_of_gain", MAX_FEE_SHARE_OF_GAIN))
     to_score = max(MAX_PICKS, int(cfg.get("ideas_to_score", IDEAS_TO_SCORE)))
-    picks, skipped, gaps, n_fee = [], [], False, 0
-    for r in cands[:max(MAX_TRIES, to_score)]:
-        if len(picks) >= to_score:
-            break
-        sym, t, rng = r["symbol"], r["trigger"], r["opening_range"]
-        d = folder / sym
-        d.mkdir(exist_ok=True)
-        for f in ("plan.json", "orders.json", "timemachine.json", "verdict.json"):
-            (d / f).unlink(missing_ok=True)
-
-        rc, o1, e1 = run(["trader-exit/exit.py", "plan", "--symbol", sym, "--entry", str(t["price"]),
-                          "--or-high", str(rng["high"]), "--or-low", str(rng["low"]), "--setup", "orb",
-                          "--date", r["date"], "--time", t["time"], "--write", str(d / "plan.json")])
-        if rc != 0 or not (d / "plan.json").exists():
-            skipped.append("%s (exit plan: %s)" % (sym, last_line(o1, e1)))
-            continue
-        rc, o2, e2 = run(["trader-budget/size.py", "--plan", str(d / "plan.json"),
-                          "--write", str(d / "orders.json")])
-        if rc != 0 or not (d / "orders.json").exists():
-            skipped.append("%s (too big for your budget or limits)" % sym)
-            continue
-        _, o3, e3 = run(["trader-timemachine/timemachine.py", "run", "--plan", str(d / "plan.json"),
-                         "--write", str(d / "timemachine.json")])
-        _, o4, e4 = run(["trader-risk/check.py", "--orders", str(d / "orders.json"),
-                         "--out", str(d / "verdict.json")])
-
-        plan, orders = load(d / "plan.json"), load(d / "orders.json")
-        qty = exact(orders, "qty", "quantity")
-        stop = as_num(block(orders, "stop_loss").get("stop_price"))
-        target = as_num(block(orders, "take_profit").get("limit_price"))
-        if stop is None:
-            stop = exact(plan, "stop", "stop_price")
-        if target is None:
-            target = exact(plan, "target", "target_price")
-        odds = odds_of(load(d / "timemachine.json"))
-        risk = risk_of(load(d / "verdict.json"), txt(o4, e4))
-        if None in (qty, stop, target, odds["tf"], risk["status"]):
-            gaps = True
-        p = dict(r=r, entry=t["price"], qty=int(qty) if qty else None, stop=stop,
-                 target=target, odds=odds, risk=risk, flat_by=flat_by, news=[], news_ok=False)
-        p["fees"] = fee_math(p, fee_pct)
-        share = (p["fees"] or {}).get("fee_share")
-        if share is not None and share > fee_cap:
-            skipped.append("%s (fees would eat %d%% of the gain)" % (sym, round(share * 100)))
-            n_fee += 1
-            continue
-        picks.append(p)
+    workers = max(1, int(cfg.get("score_workers", SCORE_WORKERS)))
+    picks, skipped, n_fee = score_all(cands[:max(MAX_TRIES, to_score)], to_score, workers,
+                                      lambda r: score_one(r, folder, flat_by, fee_pct, fee_cap))
+    times["scored"] = clock_now()
+    gaps = any(None in (p["qty"], p["stop"], p["target"], p["odds"]["tf"], p["risk"]["status"]) for p in picks)
 
     picks.sort(key=rank_key)
     for p in picks[MAX_PICKS:]:
@@ -648,6 +720,7 @@ def build(test):
         write_plan_files(picks, profiles, now, base=folder / "test-plans")
     else:
         write_plan_files(picks, profiles, now)
+    times["plan"] = clock_now()
 
     scanned = wl.get("scanned")
     x = dict(date=now.strftime("%a %d %b %Y"),
@@ -657,6 +730,7 @@ def build(test):
              picks=picks, skipped=skipped, gaps=gaps, folder="%s/" % home_rel(REPORTS / date),
              n_fee=n_fee, fee_pct="%g" % fee_pct, fee_cap="%g" % round(fee_cap * 100))
     x["day"], x["subject_date"] = date, now.strftime("%a %d %b")
+    x["times"], x["scan_workers"], x["yahoo_429"] = times, scan_workers, wl.get("yahoo_429")
     return x
 
 
@@ -777,6 +851,8 @@ def main():
         if cfg and x["picks"]:
             try:
                 x["bot"] = wait_for_bot(x["picks"], x["day"], cfg)
+                x["first_order"] = first_order_at(bot_records(cfg["state_dir"], x["day"]),
+                                                  [p["r"]["symbol"].upper() for p in x["picks"]])
             except Exception:
                 x["bot_error"] = traceback.format_exc().strip().splitlines()[-1]
         elif cfg:

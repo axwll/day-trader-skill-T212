@@ -93,8 +93,8 @@ class Switches(Base):
         h.tick()
         self.assertEqual(h.buys(), [])
         self.assertEqual(h.rec()["entry_state"], eo.WOULD_BUY)
-        self.assertEqual(h.rec()["entry_attempt"]["limit"], 13.31)   # 13.28 + 0.2%
-        self.assertTrue(any("WOULD buy AAL_US_EQ x 10, limit $13.31" in e["text"] for e in h.bot.state.data["events"]))
+        self.assertEqual(h.rec()["entry_attempt"]["limit"], 13.38)   # 13.28 + 20% of the way to 13.80
+        self.assertTrue(any("WOULD buy AAL_US_EQ x 10, limit $13.38" in e["text"] for e in h.bot.state.data["events"]))
         h.tick()
         self.assertEqual(len([e for e in h.bot.state.data["events"] if "WOULD buy" in e["text"]]), 1)
 
@@ -203,13 +203,45 @@ class Rules(Base):
         self.assertIsNone(h.rec().get("entry_state"))
 
 
+# ---------------- how high the limit goes ----------------
+class LimitPrice(Base):
+    def limit(self, *picks, **kw):
+        h = self.h(list(picks), mode="log", **kw)
+        h.tick()
+        return h.rec()["entry_attempt"]["limit"]
+
+    def test_pays_up_to_a_fifth_of_the_planned_gain(self):
+        self.assertEqual(self.limit(e2()), 13.38)
+
+    def test_setting_it_to_zero_keeps_the_plain_buffer(self):
+        self.assertEqual(self.limit(e2(), cfg=dict(entry_chase_share_of_gain=0)), 13.31)   # 13.28 + 0.2%
+
+    def test_never_below_the_plain_buffer(self):
+        self.assertEqual(self.limit(e2(target=13.32)), 13.31)
+
+    def test_capped_by_max_order_value(self):
+        self.assertEqual(self.limit(e2(qty=22, target=16.0)), 13.63)   # 300 / 22 = 13.636
+
+    def test_falls_back_when_fees_would_eat_half_the_gain(self):
+        # gain 0.10 a share, fees about 0.04: paying 0.025 more would leave under half after fees
+        self.assertEqual(self.limit(e2(target=13.38), cfg=dict(entry_chase_share_of_gain=0.5)), 13.31)
+
+    def test_stop_and_target_never_change(self):
+        h = self.h([e2()])
+        h.tick()
+        h.api.fill_buy(h.buy_id())
+        h.tick()
+        self.assertEqual(h.buys()[0][2]["limitPrice"], 13.38)
+        self.assertEqual(h.stops()[0][2]["stopPrice"], 13.00)   # the engine's stop, not moved up
+
+
 # ---------------- buying, fills, never twice ----------------
 class Buying(Base):
     def test_buys_once_at_the_engine_price(self):
         h = self.h([e2()])
         h.tick()
         self.assertEqual(len(h.buys()), 1)
-        self.assertEqual(h.buys()[0][2], dict(ticker=T, quantity=10.0, limitPrice=13.31, timeValidity="DAY"))
+        self.assertEqual(h.buys()[0][2], dict(ticker=T, quantity=10.0, limitPrice=13.38, timeValidity="DAY"))
         self.assertEqual(h.rec()["entry_state"], eo.PENDING)
         self.assertEqual(h.tick(), 15)   # a pending buy is checked every 15 s
         self.assertEqual(len(h.buys()), 1)
@@ -380,7 +412,7 @@ class CloseOut(Base):
         self.assertEqual(h.rec("F_US_EQ")["state"], st.CLOSED)
         self.assertEqual(h.api.positions["F_US_EQ"]["quantity"], 0)
         summary = [b for s, b in h.notes.sent if "summary" in s][0]
-        self.assertIn("entry: Bought 10 (limit $11.02)", summary)
+        self.assertIn("entry: Bought 10 (limit $11.10)", summary)
 
     def test_close_out_never_sells_your_position(self):
         h = self.h([e2()])
@@ -400,6 +432,30 @@ class CloseOut(Base):
         h.api.positions[T]["currentPrice"] = 13.75   # within 0.5% of 13.80
         self.assertEqual(h.tick(), 15)
         h.api.positions[T]["currentPrice"] = 13.40
+        self.assertEqual(h.tick(), 60)
+
+
+class WaitingForThePlan(Base):
+    def no_plan_yet(self, start):
+        h = self.h([e2()], start=start)
+        path = os.path.join(h.cfg["plan_dir"], "2026-11-25.json")
+        os.rename(path, path + ".later")
+        h.new_bot()
+        return h, path
+
+    def test_checks_every_5_seconds_while_buys_are_allowed(self):
+        h, path = self.no_plan_yet(ny(2026, 11, 25, 10, 17))
+        self.assertEqual(h.tick(), 5)
+        os.rename(path + ".later", path)
+        h.tick()
+        self.assertEqual(len(h.buys()), 1)   # bought on the next check, seconds after the plan landed
+
+    def test_back_to_60_seconds_after_the_entry_window(self):
+        h, _ = self.no_plan_yet(ny(2026, 11, 25, 15, 31))
+        self.assertEqual(h.tick(), 60)
+
+    def test_not_before_the_open(self):
+        h, _ = self.no_plan_yet(ny(2026, 11, 25, 9, 0))
         self.assertEqual(h.tick(), 60)
 
 

@@ -129,6 +129,9 @@ and sends each week once, so the three wake-ups cover the weeks when the clocks 
 | `fx_fee_pct` | both config files | `0.15` | Trading 212's currency fee, charged on the buy and the sell |
 | `max_fee_share_of_gain` | `trader/config.json` | `0.25` | skip an idea if fees would eat more than this share of its gain |
 | `ideas_to_score` | `trader/config.json` | `8` | ideas scored each morning before the best 3 are kept |
+| `scan_workers` | `trader/config.json` | `4` | Yahoo requests at once in the morning scan; the email's timeline line counts Yahoo's 429s, so lower this if they appear |
+| `chart_workers` | `trader/config.json` | `3` | breakout charts checked at once after the scan |
+| `score_workers` | `trader/config.json` | `4` | ideas scored at once (one per core on the Pi) |
 | `entry_mode` | `t212-bot/config.json` | `"off"` | `"log"` writes what it would buy; `"live"` buys (also needs `AUTO_ENTRY`) |
 | `AUTO_ENTRY` | `t212-bot/.env` | `false` | second switch for real buys |
 | `max_entries_per_day` | `t212-bot/config.json` | `3` | automatic buys per day at most |

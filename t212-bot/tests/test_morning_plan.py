@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from datetime import datetime
 
@@ -144,6 +145,23 @@ class MorningScanFailure(unittest.TestCase):
         self.assertIn("The market closed", str(cm.exception))
 
 
+class ScoringSeveralAtOnce(unittest.TestCase):
+    def score(self, r):
+        time.sleep(0.05 if r % 2 else 0)        # finish out of order on purpose
+        return ("fee" if r == 2 else "skip" if r == 4 else "pick"), r
+
+    def test_same_picks_and_order_as_one_by_one(self):
+        one = load_morning().score_all(range(1, 12), 5, 1, self.score)
+        four = load_morning().score_all(range(1, 12), 5, 4, self.score)
+        self.assertEqual(four, one)
+        self.assertEqual(four, ([1, 3, 5, 6, 7], [2, 4], 1))
+
+    def test_runs_them_at_the_same_time(self):
+        started = time.monotonic()
+        load_morning().score_all([1, 3, 5, 7], 4, 4, self.score)
+        self.assertLess(time.monotonic() - started, 0.15)   # one by one would take 0.2 s
+
+
 class MorningWaitsForTheBot(unittest.TestCase):
     """One email a day: the morning email waits for the bot's result on each pick."""
 
@@ -190,6 +208,22 @@ class MorningWaitsForTheBot(unittest.TestCase):
         self.assertGreaterEqual(t[0], 15 * 60)
         self.assertEqual(out["AAL"]["status"], "open")
         self.assertEqual(out["F"]["status"], "none")
+
+    def test_timeline_shows_each_step_and_the_429s(self):
+        t = lambda h, m, sec: datetime(2026, 12, 10, h, m, sec, tzinfo=NY)
+        x = dict(times=dict(start=t(10, 16, 0), scan=t(10, 17, 3), charts=t(10, 17, 30), scored=t(10, 18, 2),
+                            plan=t(10, 18, 20)), scan_workers=4, yahoo_429=0)
+        recs = dict(AAL=dict(entry_attempt=dict(at="2026-12-10T10:18:24-05:00")),
+                    F=dict(entry_attempt=dict(at="2026-12-10T10:18:29-05:00")), KR=dict(entry_state="SKIPPED"))
+        x["first_order"] = self.m.first_order_at(recs, ["AAL", "F", "KR"])
+        line = self.m.timeline(x)
+        self.assertEqual(line, "Timeline (New York): scan 10:16:00 to 10:17:03 (1.1 min, 4 at once); breakouts "
+                               "checked 10:17:30; ideas scored 10:18:02; plan to the bot 10:18:20; first order "
+                               "10:18:24, 2.4 min after the start. Yahoo said no 429s.")
+        x["yahoo_429"] = 3
+        self.assertIn("Yahoo said 429 (too many requests) 3 times: if this keeps happening, lower scan_workers",
+                      self.m.timeline(x))
+        self.assertEqual(self.m.timeline({}), "")
 
     def test_subject_counts_what_was_bought(self):
         x = dict(picks=self.picks("AAL", "F"), subject_date="Fri 04 Dec",

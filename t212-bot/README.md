@@ -15,7 +15,7 @@ Design: `docs/plans/trading212-daytrade-bot-plan-v2.md` (exits), `docs/plans/tra
 
 ```
 cron 10:16 NY      trader_morning.py         -> email + ~/data/day-trader/plans/default/YYYY-MM-DD.json
-systemd            t212-bot/bot.py           -> reads that plan, buys (if on), watches positions every 60 s
+systemd            t212-bot/bot.py           -> reads that plan (checks every 5 s until it lands), buys (if on), watches positions every 60 s
 cron Sat 09:00 UK  t212-bot/weekly_review.py -> the week's scorecard, by email
 ```
 
@@ -84,8 +84,11 @@ marked `buy: true` (risk PASS, fresh breakout, complete plan):
    `max_entries_per_day` (3) and `max_positions` (3); `max_order_value` and `max_qty_per_order`;
    enough cash (`availableToTrade` in GBP, at a cautious 0.85 USD to GBP); the limit price between
    the stop and the target. A failed rule is a normal skip: a line in the summary, no email.
-2. A DAY **limit buy** at the plan's entry + `entry_limit_buffer_pct` (0.2%). If the price has already
-   run away, it simply does not fill.
+2. A DAY **limit buy** that pays up to `entry_chase_share_of_gain` (20%) of the way from the plan's
+   entry to its target, since the price has usually moved on by the time the bot buys. It is never
+   less than the entry + `entry_limit_buffer_pct` (0.2%), never over `max_order_value`, and drops back
+   to that if paying more would leave under half of the planned gain after fees. The stop and the
+   target stay as planned. If the price has run further than that, it simply does not fill.
 3. Not filled within `entry_fill_minutes` (10): cancelled. Partly filled: the rest is cancelled and
    the shares bought are protected.
 4. Filled: the stop goes on in the same check (pending buys are checked every 15 s).

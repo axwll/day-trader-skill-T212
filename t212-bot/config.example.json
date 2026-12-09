@@ -21,6 +21,7 @@
   "max_entry_age_minutes": 30,
   "max_plan_delay_minutes": 15,
   "entry_limit_buffer_pct": 0.2,
+  "entry_chase_share_of_gain": 0.2,
   "entry_fill_minutes": 10,
   "max_entries_per_day": 3,
   "fx_usd_to_gbp_max": 0.85,

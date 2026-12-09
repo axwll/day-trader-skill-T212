@@ -120,7 +120,11 @@ Timing, live on Tue Oct 20 2026 (a strong morning): 100 liquid names at
 10:01 AM took 35 seconds (5 spark requests, 70 v8 charts, 51 of 91 usable
 charts broke out). The whole universe at 10:03 AM took about 4 minutes (298
 spark requests, then 200 v8 charts): 2,448 usable charts, 1,782 candidates,
-the 200 most traded checked, 119 of those broke out. For a fast answer, scan
+the 200 most traded checked, 119 of those broke out. With `--workers 4` (4
+requests at once, each still pausing between its own) the same work took
+about a minute in a test on 2026-12-09, with no 429s. Yahoo publishes no limits,
+so the scan reports its 429 count (`yahoo_429` in the watchlist, and a line in
+the output): lower `--workers` if it keeps rising. For a fast answer, scan
 the daily watchlist or a list of names you trade (`--watchlist`, `--symbols`).
 
 A chart is usable only when every 5-minute bar from 9:30 to the cutoff is
